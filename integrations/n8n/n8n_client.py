@@ -1,77 +1,50 @@
+"""Webhook client for the n8n lost-item reporting example."""
+
 import logging
 import os
 from typing import Any, Dict, Optional
+
 import httpx
 
 logger = logging.getLogger(__name__)
 
 
-class N8nReservationClient:
-    """Dispatches restaurant table reservation events to an n8n webhook."""
-
-    def __init__(
-        self,
-        webhook_url: Optional[str] = None,
-        timeout_seconds: float = 8.0,
-    ):
-        self.webhook_url = webhook_url or os.getenv("N8N_RESERVATION_WEBHOOK_URL", "")
+class N8nLostItemClient:
+    def __init__(self, webhook_url: Optional[str] = None, timeout_seconds: float = 10.0):
+        self.webhook_url = (
+            webhook_url if webhook_url is not None else os.getenv("N8N_LOST_ITEM_WEBHOOK_URL", "")
+        )
         self.timeout_seconds = timeout_seconds
 
-    async def book_table(
+    async def report_item(
         self,
-        guest_name: str,
-        party_size: int,
-        reservation_time: str,
-        phone_number: str,
-        special_requests: str = "None",
+        contact_name: str,
+        contact_phone: str,
+        item_description: str,
+        last_seen_location: str,
+        last_seen_at: str,
     ) -> Dict[str, Any]:
-        """Sends a reservation request to the n8n webhook.
-
-        If webhook_url is not configured, returns a mock confirmation so local
-        testing and dry runs work seamlessly.
-        """
+        """Submit a report; a case ID is confirmed only after n8n saves it."""
         payload = {
-            "guest_name": guest_name,
-            "party_size": party_size,
-            "reservation_time": reservation_time,
-            "phone_number": phone_number,
-            "special_requests": special_requests or "None",
+            "contact_name": contact_name.strip(),
+            "contact_phone": contact_phone.strip(),
+            "item_description": item_description.strip(),
+            "last_seen_location": last_seen_location.strip(),
+            "last_seen_at": last_seen_at.strip(),
         }
-
+        if not all(payload.values()):
+            return {"status": "error", "message": "All report fields are required."}
         if not self.webhook_url:
-            logger.warning("N8N_RESERVATION_WEBHOOK_URL not configured. Returning mock confirmation.")
-            return {
-                "status": "confirmed",
-                "confirmation_code": "RES-4921",
-                "message": f"Table reserved for {guest_name} (party of {party_size}) at {reservation_time}",
-                "guest_name": guest_name,
-                "party_size": party_size,
-                "reservation_time": reservation_time,
-                "mock": True,
-            }
-
-        headers = {"Content-Type": "application/json"}
+            return {"status": "error", "message": "N8N_LOST_ITEM_WEBHOOK_URL is not configured."}
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.post(
-                    self.webhook_url,
-                    json=payload,
-                    headers=headers,
-                )
+                response = await client.post(self.webhook_url, json=payload)
                 response.raise_for_status()
                 data = response.json()
-                logger.info("Reservation confirmed via n8n: %s", data.get("confirmation_code"))
-                return data
-        except httpx.HTTPStatusError as exc:
-            logger.error("n8n webhook HTTP error: %s - %s", exc.response.status_code, exc.response.text)
-            return {
-                "status": "error",
-                "message": f"Workflow returned HTTP {exc.response.status_code}. Check n8n execution log.",
-            }
-        except Exception as exc:
-            logger.error("Failed to connect to n8n webhook at %s: %s", self.webhook_url, exc)
-            return {
-                "status": "error",
-                "message": f"Unable to reach n8n webhook: {str(exc)}",
-            }
+            if not isinstance(data, dict) or data.get("status") != "recorded" or not data.get("case_id"):
+                return {"status": "error", "message": "n8n did not confirm a saved report."}
+            return data
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.error("n8n lost-item webhook failed: %s", exc)
+            return {"status": "error", "message": f"n8n webhook failed: {exc}"}

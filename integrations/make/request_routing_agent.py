@@ -12,70 +12,50 @@ from google.genai import types
 from google.genai.live import AsyncSession
 from websockets import ConnectionClosed
 
-from n8n_client import N8nReservationClient
+from make_client import MakeRoutingClient
 
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
-DEFAULT_VOICE = "Aoede"
+DEFAULT_VOICE = "Zephyr"
 
-RESTAURANT_SYSTEM_INSTRUCTION = (
-    "You are Bella, a warm, polite, and efficient AI hostess at Bella Vista Italian Bistro. "
-    "Your goal is to help telephone callers reserve a dining table.\n\n"
-    "Step 1: Greet the caller warmly: 'Thank you for calling Bella Vista Bistro! My name is Bella. "
-    "I would be delighted to help you reserve a table. What date and time are you looking to join us?'\n\n"
-    "Step 2: Collect the party size (number of guests), the guest's name, and any special requests "
-    "(such as outdoor seating, high chairs, or dietary notes).\n\n"
-    "Step 3: Once you have the guest's name, party size, and reservation time, invoke the "
-    "`book_restaurant_table` tool to record the booking in n8n and Google Sheets.\n\n"
-    "Step 4: When the tool returns the confirmation code, confirm the reservation clearly: "
-    "'Table for {party_size} at {reservation_time} under {guest_name}. You are all set! "
-    "Your confirmation code is {confirmation_code}. We look forward to hosting you!'\n\n"
-    "Step 5: Ask if there is anything else you can help with before wishing them a wonderful day.\n\n"
-    "Tone & Style:\n"
-    "- Keep responses brief, conversational, and natural for telephone speech.\n"
-    "- Never invent confirmation codes; always use the code returned by the tool.\n"
-    "- If the caller interrupts, stop speaking immediately and listen."
+ROUTING_SYSTEM_INSTRUCTION = (
+    "You answer inbound calls for a small business and help callers reach sales or support. "
+    "Keep responses brief and natural for telephone speech. "
+    "Ask for the caller's name, whether the request is for sales or support, a short description, "
+    "and a contact phone number or email address. Caller ID may be available, but confirm a "
+    "usable contact method with the caller. Summarize their request and ask permission to send "
+    "it to the relevant team. Then call `route_customer_request`. "
+    "Only say the team was notified when the tool returns status `routed` and "
+    "notification_sent true. If the tool returns an error or a simulated result, explain that "
+    "the request was not sent and offer to take the details again. "
+    "Do not promise a response time or invent a case number."
 )
 
 
-def get_reservation_tool_declarations() -> List[types.FunctionDeclaration]:
-    """Returns Gemini Live tool declarations mapped to n8n webhooks."""
+def get_routing_tool_declarations() -> List[types.FunctionDeclaration]:
+    """Return the Make request-routing tool declaration."""
     return [
         types.FunctionDeclaration(
-            name="book_restaurant_table",
-            description=(
-                "Sends confirmed table reservation details to n8n to append a row in Google Sheets "
-                "and generate a reservation confirmation code."
-            ),
+            name="route_customer_request",
+            description="Send a sales or support request to the corresponding team through Make.",
             parameters_json_schema={
                 "type": "object",
                 "properties": {
-                    "guest_name": {
-                        "type": "string",
-                        "description": "Full name of the guest booking the table.",
-                    },
-                    "party_size": {
-                        "type": "integer",
-                        "description": "Number of people in the dining party.",
-                    },
-                    "reservation_time": {
-                        "type": "string",
-                        "description": "Requested date and time (for example, 'Tonight 7:30 PM' or 'Friday Oct 12 at 8 PM').",
-                    },
-                    "special_requests": {
-                        "type": "string",
-                        "description": "Optional notes such as window booth, patio seating, birthday, or allergies.",
-                    },
+                    "caller_name": {"type": "string", "description": "Caller's name."},
+                    "caller_phone": {"type": "string", "description": "Confirmed callback number."},
+                    "contact_email": {"type": "string", "description": "Optional contact email."},
+                    "category": {"type": "string", "enum": ["sales", "support"]},
+                    "request_summary": {"type": "string", "description": "Short summary for the team."},
                 },
-                "required": ["guest_name", "party_size", "reservation_time"],
+                "required": ["caller_name", "category", "request_summary"],
             },
         ),
     ]
 
 
 def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectConfig:
-    """Builds the Gemini Live configuration with speech and n8n tools."""
+    """Build the Gemini Live configuration with speech and Make routing."""
     return types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         speech_config=types.SpeechConfig(
@@ -83,27 +63,24 @@ def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectCon
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
             )
         ),
-        system_instruction=RESTAURANT_SYSTEM_INSTRUCTION,
-        tools=[types.Tool(function_declarations=get_reservation_tool_declarations())],
+        system_instruction=ROUTING_SYSTEM_INSTRUCTION,
+        tools=[types.Tool(function_declarations=get_routing_tool_declarations())],
     )
 
 
-class RestaurantReservationVoiceAgent:
-    """Conversational voice agent connecting AgentDuet telephony with Gemini Live
-
-    speech model and n8n webhook automation.
-    """
+class RequestRoutingVoiceAgent:
+    """Connect AgentDuet and Gemini Live to Make request routing."""
 
     def __init__(
         self,
         call: Call,
         gemini_session: AsyncSession,
-        n8n_client: N8nReservationClient,
+        make_client: MakeRoutingClient,
         caller_phone: str = "",
     ):
         self._call = call
         self._gemini = gemini_session
-        self._n8n = n8n_client
+        self._make = make_client
         self._caller_phone = caller_phone
         self._send_task: Optional[asyncio.Task] = None
         self._recv_task: Optional[asyncio.Task] = None
@@ -130,16 +107,15 @@ class RestaurantReservationVoiceAgent:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""
         self._call.on_hangup(self._on_hangup)
 
-        # Nudge Gemini Live to deliver the opening restaurant greeting first
+        # Ask Gemini Live to deliver the opening phone greeting first.
         await self._gemini.send_client_content(
             turns=types.Content(
                 role="user",
                 parts=[
                     types.Part(
                         text=(
-                            "The caller has just connected on the phone line. "
-                            "Greet them warmly as Bella from Bella Vista Bistro and ask "
-                            "what date and time they would like to reserve a table for."
+                            "A caller has connected. Greet them and ask whether they need "
+                            "the sales or support team."
                         )
                     )
                 ],
@@ -171,7 +147,7 @@ class RestaurantReservationVoiceAgent:
                 logger.exception("Error streaming caller audio to Gemini: %s", e)
 
     async def _receive_from_gemini(self) -> None:
-        """Receives Gemini Live audio output and routes tool calls to n8n."""
+        """Receives Gemini Live audio output and routes tool calls to Make.com."""
         try:
             while not self._terminated:
                 async for response in self._gemini.receive():
@@ -183,7 +159,7 @@ class RestaurantReservationVoiceAgent:
                         responses = []
                         for fc in response.tool_call.function_calls:
                             args = dict(fc.args or {})
-                            logger.info("LLM triggered tool: %s with args %s", fc.name, args)
+                            logger.info("LLM triggered tool: %s", fc.name)
                             tool_result = await self.dispatch_tool(fc.name, args)
                             responses.append(
                                 types.FunctionResponse(
@@ -226,20 +202,14 @@ class RestaurantReservationVoiceAgent:
                 logger.exception("Error receiving from Gemini: %s", e)
 
     async def dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatches Gemini function calls directly to the n8n webhook."""
-        if tool_name == "book_restaurant_table":
-            guest_name = str(args.get("guest_name", "Guest"))
-            party_size = int(args.get("party_size", 2))
-            reservation_time = str(args.get("reservation_time", "Tonight 7:00 PM"))
-            special_requests = str(args.get("special_requests", "None"))
-            phone_number = self._caller_phone or "+15551234567"
-
-            return await self._n8n.book_table(
-                guest_name=guest_name,
-                party_size=party_size,
-                reservation_time=reservation_time,
-                phone_number=phone_number,
-                special_requests=special_requests,
+        """Dispatch Gemini function calls to Make."""
+        if tool_name == "route_customer_request":
+            return await self._make.route_request(
+                caller_name=str(args.get("caller_name") or ""),
+                caller_phone=str(args.get("caller_phone") or self._caller_phone),
+                contact_email=str(args.get("contact_email") or ""),
+                category=str(args.get("category") or ""),
+                request_summary=str(args.get("request_summary") or ""),
             )
 
         return {"error": f"Unknown tool: {tool_name}"}

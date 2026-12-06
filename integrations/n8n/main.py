@@ -13,11 +13,11 @@ from agentduet import (
     new_session_id,
 )
 
-from n8n_client import N8nReservationClient
-from restaurant_reservation_agent import (
+from n8n_client import N8nLostItemClient
+from lost_item_agent import (
     DEFAULT_VOICE,
     SAMPLE_RATE,
-    RestaurantReservationVoiceAgent,
+    LostItemVoiceAgent,
     build_gemini_config,
 )
 
@@ -30,12 +30,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # n8n Client
-n8n_client = N8nReservationClient()
+n8n_client = N8nLostItemClient()
 
 # Gemini Live Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-2.0-flash-exp")
-genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 
 
 async def main():
@@ -56,6 +55,12 @@ async def main():
         )
         return
 
+    if not n8n_client.webhook_url:
+        logger.error("N8N_LOST_ITEM_WEBHOOK_URL is required. Configure it in .env.")
+        return
+
+    genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
+
     # 24kHz audio configuration matching Gemini Live speech output
     config = SessionManagerConfig.create(
         api_key=agentduet_api_key,
@@ -69,14 +74,14 @@ async def main():
     gemini_live_config = build_gemini_config(voice_name=DEFAULT_VOICE)
 
     async with SessionManager(config) as sm:
-        logger.info("AgentDuet connected: %s. Ready for restaurant reservation calls.", sm.id)
+        logger.info("AgentDuet connected: %s. Ready for lost-item reports.", sm.id)
 
         @sm.on_incoming_call
         async def on_call(noti: IncomingCallNotification):
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
-            caller_phone = str(getattr(call.caller, "address", call.caller) or "+15551234567")
-            logger.info("Incoming reservation call %s from %s", call.id, caller_phone)
+            caller_phone = str(getattr(call.caller, "address", "") or "")
+            logger.info("Incoming lost-item call %s from %s", call.id, caller_phone)
 
             try:
                 async with genai_client.aio.live.connect(
@@ -93,22 +98,20 @@ async def main():
                         )
                         return
 
-                    agent = RestaurantReservationVoiceAgent(
+                    agent = LostItemVoiceAgent(
                         call=call,
                         gemini_session=gemini_session,
                         n8n_client=n8n_client,
                         caller_phone=caller_phone,
                     )
-                    logger.info("Voice agent Bella active for call %s", call.id)
+                    logger.info("Lost-item voice agent active for call %s", call.id)
                     await agent.run()
             except Exception as e:
                 logger.exception("Error processing call %s: %s", call.id, e)
             finally:
                 logger.info("Call %s completed", call.id)
 
-        # Keep server running to receive incoming phone calls
-        while True:
-            await asyncio.sleep(1)
+        await sm.run_forever()
 
 
 if __name__ == "__main__":
