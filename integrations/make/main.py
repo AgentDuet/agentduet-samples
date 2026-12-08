@@ -13,13 +13,13 @@ from agentduet import (
     new_session_id,
 )
 
-from hotel_reservation_agent import (
+from request_routing_agent import (
     DEFAULT_VOICE,
     SAMPLE_RATE,
-    HotelReservationVoiceAgent,
+    RequestRoutingVoiceAgent,
     build_gemini_config,
 )
-from make_client import MakeHotelClient
+from make_client import MakeRoutingClient
 
 load_dotenv()
 
@@ -30,12 +30,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Make.com client
-make_client = MakeHotelClient()
+make_client = MakeRoutingClient()
 
 # Gemini Live Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
-genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
 
 
 async def main():
@@ -56,6 +55,12 @@ async def main():
         )
         return
 
+    if not make_client.mock_mode and not make_client.webhook_url:
+        logger.error("MAKE_ROUTING_WEBHOOK_URL is required. Configure it in .env.")
+        return
+
+    genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
+
     # 24kHz audio configuration matching Gemini Live speech output
     config = SessionManagerConfig.create(
         api_key=agentduet_api_key,
@@ -69,14 +74,14 @@ async def main():
     gemini_live_config = build_gemini_config(voice_name=DEFAULT_VOICE)
 
     async with SessionManager(config) as sm:
-        logger.info("AgentDuet connected: %s. Ready for conversational reservation calls.", sm.id)
+        logger.info("AgentDuet connected: %s. Ready to route caller requests.", sm.id)
 
         @sm.on_incoming_call
         async def on_call(noti: IncomingCallNotification):
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
-            caller_phone = str(getattr(call.caller, "address", call.caller) or "+15551234567")
-            logger.info("Incoming reservation call %s from %s", call.id, caller_phone)
+            caller_phone = str(getattr(call.caller, "address", "") or "")
+            logger.info("Incoming request call %s from %s", call.id, caller_phone)
 
             try:
                 async with genai_client.aio.live.connect(
@@ -93,7 +98,7 @@ async def main():
                         )
                         return
 
-                    agent = HotelReservationVoiceAgent(
+                    agent = RequestRoutingVoiceAgent(
                         call=call,
                         gemini_session=gemini_session,
                         make_client=make_client,
@@ -101,7 +106,7 @@ async def main():
                     )
                     await agent.run()
             except Exception:
-                logger.exception("Error during conversational reservation call %s", call.id)
+                logger.exception("Error routing caller request for call %s", call.id)
                 await call.close()
 
         await sm.run_forever()
