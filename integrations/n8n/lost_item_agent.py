@@ -12,70 +12,46 @@ from google.genai import types
 from google.genai.live import AsyncSession
 from websockets import ConnectionClosed
 
-from n8n_client import N8nReservationClient
+from n8n_client import N8nLostItemClient
 
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
 DEFAULT_VOICE = "Aoede"
 
-RESTAURANT_SYSTEM_INSTRUCTION = (
-    "You are Bella, a warm, polite, and efficient AI hostess at Bella Vista Italian Bistro. "
-    "Your goal is to help telephone callers reserve a dining table.\n\n"
-    "Step 1: Greet the caller warmly: 'Thank you for calling Bella Vista Bistro! My name is Bella. "
-    "I would be delighted to help you reserve a table. What date and time are you looking to join us?'\n\n"
-    "Step 2: Collect the party size (number of guests), the guest's name, and any special requests "
-    "(such as outdoor seating, high chairs, or dietary notes).\n\n"
-    "Step 3: Once you have the guest's name, party size, and reservation time, invoke the "
-    "`book_restaurant_table` tool to record the booking in n8n and Google Sheets.\n\n"
-    "Step 4: When the tool returns the confirmation code, confirm the reservation clearly: "
-    "'Table for {party_size} at {reservation_time} under {guest_name}. You are all set! "
-    "Your confirmation code is {confirmation_code}. We look forward to hosting you!'\n\n"
-    "Step 5: Ask if there is anything else you can help with before wishing them a wonderful day.\n\n"
-    "Tone & Style:\n"
-    "- Keep responses brief, conversational, and natural for telephone speech.\n"
-    "- Never invent confirmation codes; always use the code returned by the tool.\n"
-    "- If the caller interrupts, stop speaking immediately and listen."
+LOST_ITEM_SYSTEM_INSTRUCTION = (
+    "You handle lost-item reports for a venue by phone. Keep responses brief and caring. "
+    "Ask for the caller's name, a callback number, a description of the item, where it was "
+    "last seen, and when it was last seen. Confirm the details with the caller before calling "
+    "`report_lost_item`. Only say the report was recorded and give a case ID if the tool returns "
+    "status `recorded` with a case_id. Otherwise explain that the report was not saved. "
+    "Never claim the item has been found, promise a recovery time, or invent a case ID."
 )
 
 
-def get_reservation_tool_declarations() -> List[types.FunctionDeclaration]:
-    """Returns Gemini Live tool declarations mapped to n8n webhooks."""
+def get_lost_item_tool_declarations() -> List[types.FunctionDeclaration]:
+    """Return the n8n lost-item tool declaration."""
     return [
         types.FunctionDeclaration(
-            name="book_restaurant_table",
-            description=(
-                "Sends confirmed table reservation details to n8n to append a row in Google Sheets "
-                "and generate a reservation confirmation code."
-            ),
+            name="report_lost_item",
+            description="Save a lost-item report in n8n and return its case ID.",
             parameters_json_schema={
                 "type": "object",
                 "properties": {
-                    "guest_name": {
-                        "type": "string",
-                        "description": "Full name of the guest booking the table.",
-                    },
-                    "party_size": {
-                        "type": "integer",
-                        "description": "Number of people in the dining party.",
-                    },
-                    "reservation_time": {
-                        "type": "string",
-                        "description": "Requested date and time (for example, 'Tonight 7:30 PM' or 'Friday Oct 12 at 8 PM').",
-                    },
-                    "special_requests": {
-                        "type": "string",
-                        "description": "Optional notes such as window booth, patio seating, birthday, or allergies.",
-                    },
+                    "contact_name": {"type": "string", "description": "Name of the person reporting."},
+                    "contact_phone": {"type": "string", "description": "Confirmed callback number."},
+                    "item_description": {"type": "string", "description": "Description of the lost item."},
+                    "last_seen_location": {"type": "string", "description": "Where the item was last seen."},
+                    "last_seen_at": {"type": "string", "description": "When the item was last seen."},
                 },
-                "required": ["guest_name", "party_size", "reservation_time"],
+                "required": ["contact_name", "contact_phone", "item_description", "last_seen_location", "last_seen_at"],
             },
         ),
     ]
 
 
 def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectConfig:
-    """Builds the Gemini Live configuration with speech and n8n tools."""
+    """Build the Gemini Live configuration with speech and n8n reporting."""
     return types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         speech_config=types.SpeechConfig(
@@ -83,22 +59,19 @@ def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectCon
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
             )
         ),
-        system_instruction=RESTAURANT_SYSTEM_INSTRUCTION,
-        tools=[types.Tool(function_declarations=get_reservation_tool_declarations())],
+        system_instruction=LOST_ITEM_SYSTEM_INSTRUCTION,
+        tools=[types.Tool(function_declarations=get_lost_item_tool_declarations())],
     )
 
 
-class RestaurantReservationVoiceAgent:
-    """Conversational voice agent connecting AgentDuet telephony with Gemini Live
-
-    speech model and n8n webhook automation.
-    """
+class LostItemVoiceAgent:
+    """Connect AgentDuet and Gemini Live to n8n lost-item reporting."""
 
     def __init__(
         self,
         call: Call,
         gemini_session: AsyncSession,
-        n8n_client: N8nReservationClient,
+        n8n_client: N8nLostItemClient,
         caller_phone: str = "",
     ):
         self._call = call
@@ -130,7 +103,7 @@ class RestaurantReservationVoiceAgent:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""
         self._call.on_hangup(self._on_hangup)
 
-        # Nudge Gemini Live to deliver the opening restaurant greeting first
+        # Ask Gemini Live to deliver the opening greeting first.
         await self._gemini.send_client_content(
             turns=types.Content(
                 role="user",
@@ -138,8 +111,7 @@ class RestaurantReservationVoiceAgent:
                     types.Part(
                         text=(
                             "The caller has just connected on the phone line. "
-                            "Greet them warmly as Bella from Bella Vista Bistro and ask "
-                            "what date and time they would like to reserve a table for."
+                            "Greet them and ask what item they have lost."
                         )
                     )
                 ],
@@ -183,7 +155,7 @@ class RestaurantReservationVoiceAgent:
                         responses = []
                         for fc in response.tool_call.function_calls:
                             args = dict(fc.args or {})
-                            logger.info("LLM triggered tool: %s with args %s", fc.name, args)
+                            logger.info("LLM triggered tool: %s", fc.name)
                             tool_result = await self.dispatch_tool(fc.name, args)
                             responses.append(
                                 types.FunctionResponse(
@@ -227,19 +199,13 @@ class RestaurantReservationVoiceAgent:
 
     async def dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatches Gemini function calls directly to the n8n webhook."""
-        if tool_name == "book_restaurant_table":
-            guest_name = str(args.get("guest_name", "Guest"))
-            party_size = int(args.get("party_size", 2))
-            reservation_time = str(args.get("reservation_time", "Tonight 7:00 PM"))
-            special_requests = str(args.get("special_requests", "None"))
-            phone_number = self._caller_phone or "+15551234567"
-
-            return await self._n8n.book_table(
-                guest_name=guest_name,
-                party_size=party_size,
-                reservation_time=reservation_time,
-                phone_number=phone_number,
-                special_requests=special_requests,
+        if tool_name == "report_lost_item":
+            return await self._n8n.report_item(
+                contact_name=str(args.get("contact_name") or ""),
+                contact_phone=str(args.get("contact_phone") or self._caller_phone),
+                item_description=str(args.get("item_description") or ""),
+                last_seen_location=str(args.get("last_seen_location") or ""),
+                last_seen_at=str(args.get("last_seen_at") or ""),
             )
 
         return {"error": f"Unknown tool: {tool_name}"}
