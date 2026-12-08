@@ -16,7 +16,7 @@ class TestMakeRouting(unittest.IsolatedAsyncioTestCase):
     def test_tool_contract(self):
         tool = get_routing_tool_declarations()[0]
         self.assertEqual(tool.name, "route_customer_request")
-        self.assertEqual(tool.parameters_json_schema["properties"]["category"]["enum"], ["sales", "support"])
+        self.assertEqual(tool.parameters.properties["category"].enum, ["sales", "support"])
         self.assertIn("notification_sent", build_gemini_config().system_instruction)
 
     async def test_mock_never_claims_delivery(self):

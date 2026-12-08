@@ -39,7 +39,7 @@ def get_routing_tool_declarations() -> List[types.FunctionDeclaration]:
         types.FunctionDeclaration(
             name="route_customer_request",
             description="Send a sales or support request to the corresponding team through Make.",
-            parameters_json_schema={
+            parameters={
                 "type": "object",
                 "properties": {
                     "caller_name": {"type": "string", "description": "Caller's name."},
@@ -108,25 +108,29 @@ class RequestRoutingVoiceAgent:
         self._call.on_hangup(self._on_hangup)
 
         # Ask Gemini Live to deliver the opening phone greeting first.
-        await self._gemini.send_client_content(
-            turns=types.Content(
-                role="user",
-                parts=[
-                    types.Part(
-                        text=(
-                            "A caller has connected. Greet them and ask whether they need "
-                            "the sales or support team."
-                        )
-                    )
-                ],
-            ),
-            turn_complete=True,
+        await self._gemini.send_realtime_input(
+            text=(
+                "A caller has connected. Greet them and ask whether they need "
+                "the sales or support team."
+            )
         )
 
         self._send_task = asyncio.create_task(self._stream_to_gemini())
         self._recv_task = asyncio.create_task(self._receive_from_gemini())
 
-        await asyncio.gather(self._send_task, self._recv_task, return_exceptions=True)
+        done, pending = await asyncio.wait(
+            (self._send_task, self._recv_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            if not task.cancelled():
+                exc = task.exception()
+                if exc and not self._terminated:
+                    raise exc
 
     async def _stream_to_gemini(self) -> None:
         """Pipes incoming caller audio chunks from AgentDuet to Gemini Live."""
@@ -179,7 +183,7 @@ class RequestRoutingVoiceAgent:
                     if server_content.interrupted:
                         logger.debug("Caller interrupted agent: clearing audio buffer")
                         await self._call.clear_send_audio_buffer()
-                        break
+                        continue
 
                     # Pipe synthesized model voice back to caller telephone
                     if server_content.model_turn:
