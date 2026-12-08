@@ -34,7 +34,7 @@ n8n_client = N8nLostItemClient()
 
 # Gemini Live Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
+MODEL = os.getenv("GEMINI_LIVE_MODEL")
 
 
 async def main():
@@ -53,6 +53,10 @@ async def main():
             "GEMINI_API_KEY not set. Gemini Live requires a Google AI Studio API key. "
             "Get one at https://aistudio.google.com"
         )
+        return
+
+    if not MODEL:
+        logger.error("GEMINI_LIVE_MODEL is required. Configure it in .env.")
         return
 
     if not n8n_client.webhook_url:
