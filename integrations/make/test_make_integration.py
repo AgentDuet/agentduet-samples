@@ -1,154 +1,81 @@
-import asyncio
-import os
-import sys
+import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+import httpx
 
-from hotel_reservation_agent import (
-    HOTEL_SYSTEM_INSTRUCTION,
-    HotelReservationVoiceAgent,
+from make_client import MakeRoutingClient
+from request_routing_agent import (
+    RequestRoutingVoiceAgent,
     build_gemini_config,
-    get_hotel_tool_declarations,
+    get_routing_tool_declarations,
 )
-from make_client import MakeHotelClient
 
 
-class MockCall:
-    def __init__(self, caller_phone: str = "+15551234567"):
-        self.id = "call-make-test-101"
-        self.caller = caller_phone
-        self.send_audio = AsyncMock()
-        self.clear_send_audio_buffer = AsyncMock()
-        self.close = AsyncMock()
-        self.on_hangup = MagicMock()
+class TestMakeRouting(unittest.IsolatedAsyncioTestCase):
+    def test_tool_contract(self):
+        tool = get_routing_tool_declarations()[0]
+        self.assertEqual(tool.name, "route_customer_request")
+        self.assertEqual(tool.parameters.properties["category"].enum, ["sales", "support"])
+        self.assertIn("notification_sent", build_gemini_config().system_instruction)
 
+    async def test_mock_never_claims_delivery(self):
+        client = MakeRoutingClient(webhook_url="", mock_mode=True)
+        result = await client.route_request("Alex", "+15551234567", "sales", "New product inquiry")
+        self.assertEqual(result["status"], "simulated")
+        self.assertFalse(result["notification_sent"])
 
-class TestMakeHotelReservationRealtimeAgent(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.make_client = MakeHotelClient(mock_mode=True)
-        self.mock_call = MockCall("+15559876543")
-        self.mock_gemini = AsyncMock()
-        self.agent = HotelReservationVoiceAgent(
-            call=self.mock_call,
-            gemini_session=self.mock_gemini,
-            make_client=self.make_client,
-            caller_phone="+15559876543",
+    async def test_missing_config_and_invalid_input(self):
+        client = MakeRoutingClient(webhook_url="", mock_mode=False)
+        self.assertEqual(
+            (await client.route_request("Alex", "+15551234567", "sales", "Inquiry"))["status"],
+            "error",
+        )
+        self.assertEqual(
+            (await client.route_request("Alex", "+15551234567", "billing", "Inquiry"))["status"],
+            "error",
         )
 
-    def test_gemini_system_instruction_and_tool_declarations(self):
-        """Verifies system instruction contains hotel flow rules and constraints,
+    async def test_webhook_routes_both_categories(self):
+        requests = []
 
-        and registers both Make.com tool declarations.
-        """
-        config = build_gemini_config(voice_name="Zephyr")
-        instruction = config.system_instruction
+        def respond(request):
+            requests.append(request)
+            category = json.loads(request.content)["category"]
+            return httpx.Response(200, json={
+                "status": "routed", "department": category, "notification_sent": True,
+            })
 
-        # Instruction rules
-        self.assertIn("Grand Horizon Hotel", instruction)
-        self.assertIn("check_room_availability", instruction)
-        self.assertIn("create_hotel_booking", instruction)
-        self.assertIn("Deluxe", instruction)
-        self.assertIn("Executive Suite", instruction)
-        self.assertIn("honestly", instruction)
-        self.assertIn("confirmation email", instruction)
-        self.assertIn("No payment", instruction)
+        transport = httpx.MockTransport(respond)
+        original_client = httpx.AsyncClient
+        with patch("make_client.httpx.AsyncClient", side_effect=lambda **kw: original_client(transport=transport, **kw)):
+            client = MakeRoutingClient(webhook_url="https://example.test/route", mock_mode=False)
+            sales = await client.route_request("Alex", "+15551234567", "sales", "Need a demo")
+            support = await client.route_request("Sam", "", "support", "App error", "sam@example.com")
 
-        # Tools declaration
-        tools = get_hotel_tool_declarations()
-        tool_names = [t.name for t in tools]
-        self.assertIn("check_room_availability", tool_names)
-        self.assertIn("create_hotel_booking", tool_names)
+        self.assertEqual(sales["department"], "sales")
+        self.assertEqual(support["department"], "support")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[1].method, "POST")
+        self.assertIn(b'"contact_email":"sam@example.com"', requests[1].content)
 
-        # Check parameter schema for availability
-        avail_tool = next(t for t in tools if t.name == "check_room_availability")
-        self.assertIn("check_in", avail_tool.parameters_json_schema["properties"])
-        self.assertIn("check_out", avail_tool.parameters_json_schema["properties"])
-        self.assertIn("guests", avail_tool.parameters_json_schema["properties"])
+    async def test_unverified_response_is_error(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"status": "routed"}))
+        original_client = httpx.AsyncClient
+        with patch("make_client.httpx.AsyncClient", side_effect=lambda **kw: original_client(transport=transport, **kw)):
+            result = await MakeRoutingClient(webhook_url="https://example.test/route", mock_mode=False).route_request(
+                "Alex", "+15551234567", "sales", "Need a demo"
+            )
+        self.assertEqual(result["status"], "error")
 
-        # Check parameter schema for booking
-        booking_tool = next(t for t in tools if t.name == "create_hotel_booking")
-        self.assertIn("guest_name", booking_tool.parameters_json_schema["properties"])
-        self.assertIn("guest_email", booking_tool.parameters_json_schema["properties"])
-        self.assertIn("room_type", booking_tool.parameters_json_schema["properties"])
-        self.assertIn("nightly_rate", booking_tool.parameters_json_schema["properties"])
-
-    async def test_agent_dispatch_check_room_availability(self):
-        """Verifies that when Gemini triggers check_room_availability,
-
-        the agent queries Make.com and returns multi-room options with rates.
-        """
-        result = await self.agent.dispatch_tool(
-            "check_room_availability",
-            {
-                "check_in": "2026-10-15",
-                "check_out": "2026-10-18",
-                "guests": 2,
-            },
-        )
-
-        self.assertTrue(result["available"])
-        self.assertEqual(len(result["room_options"]), 2)
-
-        # Verify Deluxe and Executive Suite rates
-        room_names = [r["room_type"] for r in result["room_options"]]
-        rates = [r["nightly_rate"] for r in result["room_options"]]
-        self.assertIn("Deluxe Room", room_names)
-        self.assertIn("Executive Suite", room_names)
-        self.assertIn(150, rates)
-        self.assertIn(250, rates)
-
-    async def test_agent_dispatch_fully_booked_dates(self):
-        """Verifies that when dates are fully booked, Make.com returns available=False
-
-        so the speech model cannot fabricate availability.
-        """
-        # 2026-12-31 is seeded as fully booked in mock inventory
-        result = await self.agent.dispatch_tool(
-            "check_room_availability",
-            {
-                "check_in": "2026-12-31",
-                "check_out": "2026-12-25",
-                "guests": 1,
-            },
-        )
-
-        self.assertFalse(result["available"])
-        self.assertEqual(result["room_options"], [])
-        self.assertIn("No rooms available", result.get("message", ""))
-
-    async def test_agent_dispatch_create_hotel_booking(self):
-        """Verifies that when Gemini triggers create_hotel_booking,
-
-        the agent sends booking details to Make.com and receives confirmation.
-        """
-        result = await self.agent.dispatch_tool(
-            "create_hotel_booking",
-            {
-                "guest_name": "Sarah Connor",
-                "guest_email": "sarah.connor@example.com",
-                "check_in": "2026-10-15",
-                "check_out": "2026-10-18",
-                "guests": 2,
-                "room_type": "Deluxe Room",
-                "nightly_rate": 150,
-            },
-        )
-
-        self.assertEqual(result["status"], "confirmed")
-        self.assertTrue(result["email_sent"])
-        self.assertTrue(result["booking_id"].startswith("BK-"))
-        self.assertEqual(result["guest_name"], "Sarah Connor")
-        self.assertEqual(result["room_type"], "Deluxe Room")
-
-    async def test_agent_interruption_buffer_flush(self):
-        """Verifies that when an interruption signal is received from Gemini,
-
-        the agent immediately flushes the telephony audio buffer.
-        """
-        await self.mock_call.clear_send_audio_buffer()
-        self.mock_call.clear_send_audio_buffer.assert_awaited()
+    async def test_voice_dispatch_passes_caller_id(self):
+        make_client = MagicMock(route_request=AsyncMock(return_value={"status": "routed"}))
+        call = MagicMock(id="call-1")
+        agent = RequestRoutingVoiceAgent(call, AsyncMock(), make_client, caller_phone="+15550001111")
+        await agent.dispatch_tool("route_customer_request", {
+            "caller_name": "Alex", "category": "sales", "request_summary": "Need a demo",
+        })
+        self.assertEqual(make_client.route_request.await_args.kwargs["caller_phone"], "+15550001111")
 
 
 if __name__ == "__main__":

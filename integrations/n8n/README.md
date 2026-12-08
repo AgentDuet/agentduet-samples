@@ -1,126 +1,28 @@
-# AgentDuet + n8n Restaurant Table Reservation
+# Lost-item reports with n8n
 
-This reference implementation connects an **AgentDuet** voice agent with **Google Gemini Live** and **n8n** to automate restaurant table reservations over the telephone.
+An AgentDuet voice agent collects a lost item's description, last-seen place and time, and the caller's contact details. n8n saves the report in its own Data Table and returns a case ID. The agent reads that ID back only after n8n confirms the save. It does not claim the item has been found.
 
-When a caller dials the restaurant, an AI hostess named **Bella** answers in real time, collects party details, triggers an n8n webhook, appends the reservation to a Google Sheet, and returns a confirmation code to the caller.
+## Test in stages
 
----
+1. **Offline Python tests** (no accounts or saved reports):
 
-## Architecture
+   ```bash
+   python3.12 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   python test_lost_item.py
+   ```
 
-```text
-[Telephone Caller] 
-       ↕ (PSTN / SIP)
-[AgentDuet Telephony Engine]
-       ↕ (Bidirectional WebSocket: wss:// • 24 kHz LPCM)
-[Voice Agent Runtime (Gemini Live)]
-       ↓ (HTTPS POST Webhook)
-[n8n 3-Node Workflow]
-       ↓ (Append Row)
-[Google Sheets ("Reservations" tab)]
-       ↓ (JSON Response with Confirmation Code)
-[Voice Agent confirms to Caller on the phone]
-```
+2. **n8n setup**: create a Data Table named `Lost_Item_Reports` with these string columns: `case_id`, `contact_name`, `contact_phone`, `item_description`, `last_seen_location`, `last_seen_at`, and `status`. Import [n8n_workflow.json](n8n_workflow.json), open **Save Report**, select that table, then save and activate the workflow. Copy the webhook's **production URL** to `N8N_LOST_ITEM_WEBHOOK_URL` in `.env` (copied from `.env.example`).
 
----
+3. **Webhook and saved row**: run `python smoke_test.py --live`. This creates **one real test report**. Check that the returned `case_id` appears in the `Lost_Item_Reports` table with the test item details. If the workflow fails, inspect its n8n execution before trying a phone call.
 
-## Workflow in n8n (3 Simple Nodes)
+4. **Phone call**: add the AgentDuet connector and Gemini API credentials to `.env`, run `python main.py`, and call the connector's number. Report a sample item and verify the spoken case ID matches the new Data Table row.
 
-The workflow consists of just 3 straightforward nodes:
+The local tests simulate HTTP and cannot verify an imported n8n workflow. The webhook test verifies the saved-report response; checking the Data Table row verifies persistence. No Google Sheets connection is needed.
 
-1. **Reservation Webhook**: Catches the incoming reservation payload (`guest_name`, `party_size`, `reservation_time`, `phone_number`, `special_requests`).
-2. **Insert into Reservations**: Appends a new row to your `Reservations` Google Sheet tab.
-3. **Respond to AgentDuet**: Generates a confirmation code (for example, `RES-4921`) and returns it back to the voice agent in real time.
+## Webhook contract
 
----
+The request contains `contact_name`, `contact_phone`, `item_description`, `last_seen_location`, and `last_seen_at` (free text). The response is `{"status":"recorded","case_id":"LI-..."}` after the Data Table insert succeeds.
 
-## Google Sheet Setup (Single Tab)
-
-Create a Google Sheet and name the first tab **`Reservations`**. Add these column headers in Row 1:
-
-| Timestamp | Guest_Name | Party_Size | Reservation_Time | Phone_Number | Special_Requests | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-
----
-
-## Quickstart
-
-### 1. Clone the repository and navigate to this folder
-
-```bash
-git clone https://github.com/AgentDuet/agentduet-samples.git
-cd agentduet-samples/integrations/n8n
-```
-
-### 2. Set up your Python environment
-
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 3. Import the Workflow into n8n
-
-1. In your n8n workspace, click **Add Workflow** > **Import from File**.
-2. Select [`n8n_workflow.json`](./n8n_workflow.json).
-3. Double-click the **Insert into Reservations** node:
-   * **Credential to connect with**: Select your Google Sheets credential.
-   * **Document**: Select your spreadsheet.
-   * **Sheet**: Select `Reservations`.
-4. Click **Save** (top right) and set the workflow to **Active**.
-5. Copy the **Production Webhook URL** from the Webhook node (e.g. `https://your-n8n.cloud/webhook/restaurant-reservation`).
-
-### 4. Configure Environment Variables
-
-Copy the example file:
-
-```bash
-cp .env.example .env
-```
-
-Open `.env` and fill in your credentials:
-
-```ini
-# AgentDuet credentials (from https://agentduet.com)
-AGENTDUET_API_KEY=your_agentduet_api_key
-AGENTDUET_CONNECTOR_UUID=your_connector_uuid
-
-# Google Gemini Live API key (from https://aistudio.google.com)
-GEMINI_API_KEY=your_gemini_api_key
-
-# n8n Webhook URL (from Step 3)
-N8N_RESERVATION_WEBHOOK_URL=https://your-n8n-instance.app.n8n.cloud/webhook/restaurant-reservation
-```
-
----
-
-## Testing
-
-Run the included test suite to verify the client, tool declarations, and webhook connectivity:
-
-```bash
-python test_restaurant_reservation.py
-```
-
-Or run with pytest:
-
-```bash
-pytest test_restaurant_reservation.py -v
-```
-
----
-
-## Run Live
-
-Start the telephony bridge:
-
-```bash
-python main.py
-```
-
-When a phone call arrives on your AgentDuet phone number:
-1. Bella greets the caller:
-   > *"Thank you for calling Bella Vista Bistro! My name is Bella. What date and time would you like to reserve a table for?"*
-2. The caller specifies their party size and time.
-3. Bella invokes the n8n webhook, saves the reservation to your Google Sheet, and speaks the confirmation code directly to the caller.
+Files: [lost_item_agent.py](lost_item_agent.py) handles the voice conversation; [n8n_client.py](n8n_client.py) sends the webhook; [main.py](main.py) starts the AgentDuet bridge.
