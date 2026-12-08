@@ -110,6 +110,10 @@ async def main():
             except Exception as e:
                 logger.exception("Error processing call %s: %s", call.id, e)
             finally:
+                try:
+                    await call.close()
+                except Exception:
+                    logger.debug("Call %s already closed", call.id)
                 logger.info("Call %s completed", call.id)
 
         await sm.run_forever()
