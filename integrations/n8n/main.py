@@ -29,17 +29,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# n8n Client
-n8n_client = N8nLostItemClient()
-
 # Gemini Live Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-MODEL = os.getenv("GEMINI_LIVE_MODEL")
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-2.0-flash-exp")
 
 
 async def main():
+    load_dotenv()
     agentduet_api_key = os.getenv("AGENTDUET_API_KEY")
     connector_uuid = os.getenv("AGENTDUET_CONNECTOR_UUID")
+    gemini_api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or GEMINI_API_KEY
+    model = os.getenv("GEMINI_LIVE_MODEL") or MODEL
+    n8n_client = N8nLostItemClient()
 
     if not agentduet_api_key or not connector_uuid:
         logger.warning(
@@ -48,22 +49,18 @@ async def main():
         )
         return
 
-    if not GEMINI_API_KEY:
+    if not gemini_api_key:
         logger.warning(
             "GEMINI_API_KEY not set. Gemini Live requires a Google AI Studio API key. "
             "Get one at https://aistudio.google.com"
         )
         return
 
-    if not MODEL:
-        logger.error("GEMINI_LIVE_MODEL is required. Configure it in .env.")
-        return
-
     if not n8n_client.webhook_url:
         logger.error("N8N_LOST_ITEM_WEBHOOK_URL is required. Configure it in .env.")
         return
 
-    genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
+    genai_client = genai.Client(vertexai=False, api_key=gemini_api_key)
 
     # 24kHz audio configuration matching Gemini Live speech output
     config = SessionManagerConfig.create(
@@ -89,7 +86,7 @@ async def main():
 
             try:
                 async with genai_client.aio.live.connect(
-                    model=MODEL,
+                    model=model,
                     config=gemini_live_config,
                 ) as gemini_session:
                     result = await call.answer()
