@@ -80,8 +80,8 @@ async def main():
         async def on_call(noti: IncomingCallNotification):
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
-            caller_phone = str(getattr(call.caller, "address", "") or "")
-            logger.info("Incoming lost-item call %s from %s", call.id, caller_phone)
+            caller_phone = str(getattr(call.caller, "address", call.caller) or "")
+            logger.info("Incoming lost-item call %s", call.id)
 
             try:
                 async with genai_client.aio.live.connect(
