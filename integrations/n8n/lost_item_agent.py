@@ -35,7 +35,7 @@ def get_lost_item_tool_declarations() -> List[types.FunctionDeclaration]:
         types.FunctionDeclaration(
             name="report_lost_item",
             description="Save a lost-item report in n8n and return its case ID.",
-            parameters_json_schema={
+            parameters={
                 "type": "object",
                 "properties": {
                     "contact_name": {"type": "string", "description": "Name of the person reporting."},
@@ -96,8 +96,8 @@ class LostItemVoiceAgent:
                 task.cancel()
                 try:
                     await task
-                except (asyncio.CancelledError, genai_errors.APIError):
-                    pass
+                except (asyncio.CancelledError, Exception):
+                    logger.debug("Ignored task cleanup error on call %s hangup", self._call.id)
 
     async def run(self) -> None:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""

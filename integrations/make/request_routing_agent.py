@@ -100,19 +100,27 @@ class RequestRoutingVoiceAgent:
                 task.cancel()
                 try:
                     await task
-                except (asyncio.CancelledError, genai_errors.APIError):
-                    pass
+                except (asyncio.CancelledError, Exception):
+                    logger.debug("Ignored task cleanup error on call %s hangup", self._call.id)
 
     async def run(self) -> None:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""
         self._call.on_hangup(self._on_hangup)
 
         # Ask Gemini Live to deliver the opening phone greeting first.
-        await self._gemini.send_realtime_input(
-            text=(
-                "A caller has connected. Greet them and ask whether they need "
-                "the sales or support team."
-            )
+        await self._gemini.send_client_content(
+            turns=types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        text=(
+                            "A caller has connected. Greet them and ask whether they need "
+                            "the sales or support team."
+                        )
+                    )
+                ],
+            ),
+            turn_complete=True,
         )
 
         self._send_task = asyncio.create_task(self._stream_to_gemini())

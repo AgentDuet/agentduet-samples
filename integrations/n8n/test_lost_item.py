@@ -22,7 +22,7 @@ class TestLostItem(unittest.IsolatedAsyncioTestCase):
     def test_tool_contract(self):
         tool = get_lost_item_tool_declarations()[0]
         self.assertEqual(tool.name, "report_lost_item")
-        self.assertEqual(set(tool.parameters_json_schema["required"]), set(SAMPLE))
+        self.assertEqual(set(tool.parameters.required), set(SAMPLE))
         self.assertIn("Never claim the item has been found", build_gemini_config().system_instruction)
 
     def test_workflow_saves_before_responding(self):
