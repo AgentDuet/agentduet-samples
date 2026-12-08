@@ -107,7 +107,11 @@ async def main():
                     await agent.run()
             except Exception:
                 logger.exception("Error routing caller request for call %s", call.id)
-                await call.close()
+            finally:
+                try:
+                    await call.close()
+                except Exception:
+                    logger.debug("Call %s already closed", call.id)
 
         await sm.run_forever()
 
