@@ -1,93 +1,77 @@
 {
-  "name": "AgentDuet Restaurant Table Reservation",
+  "name": "AgentDuet Lost Item Reports",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "restaurant-reservation",
+        "path": "lost-item-report",
         "responseMode": "responseNode",
         "options": {}
       },
-      "id": "webhook-reservation",
-      "name": "Reservation Webhook",
+      "id": "lost-item-webhook",
+      "name": "Lost Item Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [220, 300],
-      "webhookId": "agentduet-restaurant-reservation"
+      "webhookId": "agentduet-lost-item-report"
     },
     {
       "parameters": {
-        "operation": "append",
-        "documentId": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $input.first().json.body ?? {};\nconst fields = ['contact_name', 'contact_phone', 'item_description', 'last_seen_location', 'last_seen_at'];\nfor (const field of fields) {\n  if (typeof body[field] !== 'string' || !body[field].trim()) {\n    throw new Error(`Missing or invalid ${field}`);\n  }\n}\nconst caseId = 'LI-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();\nreturn [{ json: {\n  case_id: caseId,\n  contact_name: body.contact_name.trim(),\n  contact_phone: body.contact_phone.trim(),\n  item_description: body.item_description.trim(),\n  last_seen_location: body.last_seen_location.trim(),\n  last_seen_at: body.last_seen_at.trim(),\n  status: 'open'\n} }];"
+      },
+      "id": "prepare-lost-item-report",
+      "name": "Prepare Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
           "__rl": true,
-          "value": "={{ $env.GOOGLE_SHEET_ID }}",
-          "mode": "id"
-        },
-        "sheetName": {
-          "__rl": true,
-          "value": "Reservations",
+          "value": "Lost_Item_Reports",
           "mode": "name"
         },
         "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "Timestamp": "={{ $now.toISO() }}",
-            "Guest_Name": "={{ $json.body.guest_name }}",
-            "Party_Size": "={{ $json.body.party_size }}",
-            "Reservation_Time": "={{ $json.body.reservation_time }}",
-            "Phone_Number": "={{ $json.body.phone_number }}",
-            "Special_Requests": "={{ $json.body.special_requests || 'None' }}",
-            "Status": "confirmed"
-          }
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": []
         },
         "options": {}
       },
-      "id": "sheets-insert-reservation",
-      "name": "Insert into Reservations",
-      "type": "n8n-nodes-base.googleSheets",
-      "typeVersion": 4.5,
-      "position": [460, 300]
+      "id": "save-lost-item-report",
+      "name": "Save Report",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [660, 300]
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={\n  \"status\": \"confirmed\",\n  \"confirmation_code\": \"RES-{{ Math.floor(1000 + Math.random() * 9000) }}\",\n  \"message\": \"Table reserved for {{ $('Reservation Webhook').item.json.body.guest_name }} (party of {{ $('Reservation Webhook').item.json.body.party_size }}) at {{ $('Reservation Webhook').item.json.body.reservation_time }}\",\n  \"guest_name\": \"{{ $('Reservation Webhook').item.json.body.guest_name }}\",\n  \"party_size\": {{ $('Reservation Webhook').item.json.body.party_size }},\n  \"reservation_time\": \"{{ $('Reservation Webhook').item.json.body.reservation_time }}\"\n}"
+        "responseBody": "={{ JSON.stringify({ status: 'recorded', case_id: $('Prepare Report').first().json.case_id }) }}"
       },
-      "id": "respond-reservation",
-      "name": "Respond to AgentDuet",
+      "id": "respond-lost-item-report",
+      "name": "Respond With Case ID",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [700, 300]
+      "position": [880, 300]
     }
   ],
   "pinData": {},
   "connections": {
-    "Reservation Webhook": {
-      "main": [
-        [
-          {
-            "node": "Insert into Reservations",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Lost Item Webhook": {
+      "main": [[{"node": "Prepare Report", "type": "main", "index": 0}]]
     },
-    "Insert into Reservations": {
-      "main": [
-        [
-          {
-            "node": "Respond to AgentDuet",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Prepare Report": {
+      "main": [[{"node": "Save Report", "type": "main", "index": 0}]]
+    },
+    "Save Report": {
+      "main": [[{"node": "Respond With Case ID", "type": "main", "index": 0}]]
     }
   },
   "active": false,
-  "settings": {
-    "executionOrder": "v1"
-  },
-  "versionId": "1"
+  "settings": {"executionOrder": "v1"}
 }
