@@ -14,6 +14,9 @@ from websockets import ConnectionClosed
 
 from n8n_client import N8nReservationClient
 
+
+from gemini_runtime import GeminiBridge
+
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
@@ -88,7 +91,7 @@ def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectCon
     )
 
 
-class RestaurantReservationVoiceAgent:
+class RestaurantReservationVoiceAgent(GeminiBridge):
     """Conversational voice agent connecting AgentDuet telephony with Gemini Live
 
     speech model and n8n webhook automation.
@@ -101,6 +104,7 @@ class RestaurantReservationVoiceAgent:
         n8n_client: N8nReservationClient,
         caller_phone: str = "",
     ):
+        super().__init__()
         self._call = call
         self._gemini = gemini_session
         self._n8n = n8n_client
@@ -108,23 +112,6 @@ class RestaurantReservationVoiceAgent:
         self._send_task: Optional[asyncio.Task] = None
         self._recv_task: Optional[asyncio.Task] = None
         self._terminated = False
-
-    async def _on_hangup(self, _evt: Any) -> None:
-        """Cleans up audio tasks and Gemini session on call hangup."""
-        logger.info("Call %s hangup event received", self._call.id)
-        self._terminated = True
-        try:
-            await self._gemini.close()
-        except Exception:
-            pass
-
-        for task in (self._send_task, self._recv_task):
-            if task:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, genai_errors.APIError):
-                    pass
 
     async def run(self) -> None:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""
@@ -150,7 +137,7 @@ class RestaurantReservationVoiceAgent:
         self._send_task = asyncio.create_task(self._stream_to_gemini())
         self._recv_task = asyncio.create_task(self._receive_from_gemini())
 
-        await asyncio.gather(self._send_task, self._recv_task, return_exceptions=True)
+        await self._run_tasks([self._send_task, self._recv_task])
 
     async def _stream_to_gemini(self) -> None:
         """Pipes incoming caller audio chunks from AgentDuet to Gemini Live."""
@@ -165,16 +152,18 @@ class RestaurantReservationVoiceAgent:
                     )
                 )
         except ConnectionClosed:
-            pass
+            if not self._terminated:
+                raise
         except Exception as e:
             if not self._terminated:
-                logger.exception("Error streaming caller audio to Gemini: %s", e)
+                raise
 
     async def _receive_from_gemini(self) -> None:
         """Receives Gemini Live audio output and routes tool calls to n8n."""
         try:
             while not self._terminated:
                 async for response in self._gemini.receive():
+                    self._observe_response(response)
                     if self._terminated:
                         return
 
@@ -210,29 +199,36 @@ class RestaurantReservationVoiceAgent:
                         for part in server_content.model_turn.parts or []:
                             if part.inline_data and isinstance(part.inline_data.data, bytes):
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning("Send audio buffer full, dropping chunk")
                                 except CallClosedError:
                                     return
         except (ConnectionClosed, genai_errors.APIError):
-            logger.debug("Gemini session closed normally")
+            if not self._terminated:
+                raise
         except asyncio.CancelledError:
             raise
         except CallClosedError:
-            logger.debug("Telephone call closed by caller")
+            await self._on_hangup(None)
         except Exception as e:
             if not self._terminated:
-                logger.exception("Error receiving from Gemini: %s", e)
+                raise
 
     async def dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatches Gemini function calls directly to the n8n webhook."""
         if tool_name == "book_restaurant_table":
-            guest_name = str(args.get("guest_name", "Guest"))
-            party_size = int(args.get("party_size", 2))
-            reservation_time = str(args.get("reservation_time", "Tonight 7:00 PM"))
+            guest_name = args.get("guest_name")
+            party_size = args.get("party_size")
+            reservation_time = args.get("reservation_time")
+            if not isinstance(guest_name, str) or not guest_name.strip():
+                return {"status": "error", "error": "Ask for the guest's name"}
+            if type(party_size) is not int or party_size < 1:
+                return {"status": "error", "error": "party_size must be a positive integer"}
+            if not isinstance(reservation_time, str) or not reservation_time.strip():
+                return {"status": "error", "error": "Ask for the reservation time"}
             special_requests = str(args.get("special_requests", "None"))
-            phone_number = self._caller_phone or "+15551234567"
+            phone_number = self._caller_phone
 
             return await self._n8n.book_table(
                 guest_name=guest_name,

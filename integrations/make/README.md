@@ -105,3 +105,8 @@ A conversational realtime voice reservation system for hospitality that connects
    ```bash
    python main.py
    ```
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.

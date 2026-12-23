@@ -124,3 +124,8 @@ When a phone call arrives on your AgentDuet phone number:
    > *"Thank you for calling Bella Vista Bistro! My name is Bella. What date and time would you like to reserve a table for?"*
 2. The caller specifies their party size and time.
 3. Bella invokes the n8n webhook, saves the reservation to your Google Sheet, and speaks the confirmation code directly to the caller.
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.
