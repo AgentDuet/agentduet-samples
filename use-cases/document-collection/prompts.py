@@ -42,6 +42,7 @@ CONVERSATION FLOW:
 RULES:
 - Never say "This is an automated notification" or speak rigid robotic scripts.
 - Only call `confirm_notification_delivered` once the recipient acknowledges the requirement.
+- If recording returns an error, do not claim the notification was recorded successfully.
 - Always call `end_call` after saying goodbye.
 """.strip()
 

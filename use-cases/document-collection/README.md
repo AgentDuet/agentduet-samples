@@ -103,3 +103,9 @@ python main.py
 - [Gemini Live Integration](https://docs.agentduet.com/integrations/gemini-live)
 - [Call Commands](https://docs.agentduet.com/concepts/call-commands)
 - [SDK Reference](https://docs.agentduet.com/reference/api-reference)
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

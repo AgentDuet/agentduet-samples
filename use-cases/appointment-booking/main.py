@@ -7,14 +7,18 @@ Amy books appointments for HealthFirst Clinic/Hospital.
 from __future__ import annotations
 
 import asyncio
+import sys
 import logging
 import os
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
+# Gemini runtime is shared within integrations; keep it when copying this sample.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integrations"))
+from gemini_runtime import GeminiBridge, connect_live, managed_call
+
 from dotenv import load_dotenv
-from google import genai
 from google.genai import types
 from google.genai.live import AsyncSession
 
@@ -44,16 +48,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
-MODEL = "models/gemini-3.1-flash-live-preview"
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 AGENT_NAME = "Amy"
 CLINIC_NAME = "HealthFirst Clinic"
-CLOSING_GRACE_SECONDS = float(os.getenv("CLOSING_AUDIO_GRACE_SECONDS", "3.5"))
 CALENDAR = build_calendar()
 _LAST_BOOKING: dict[str, Optional[Booking]] = {"value": None}
 
-genai_client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-)
 
 SYSTEM_INSTRUCTION = f"""Your name is {AGENT_NAME}. You are an appointment booking assistant for {CLINIC_NAME}/Hospital.
 You are warm, calm, and efficient at all times.
@@ -215,22 +215,14 @@ async def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "error": f"unknown tool {name}"}
 
 
-class GeminiBookingBridge:
+class GeminiBookingBridge(GeminiBridge):
     def __init__(self, call: Call, live: AsyncSession):
+        super().__init__()
         self._call = call
         self._live = live
         self._end_call = False
         self._terminated = False
         self._tasks: list[asyncio.Task] = []
-
-    async def _on_hangup(self, _evt: Any) -> None:
-        self._terminated = True
-        try:
-            await self._live.close()
-        except Exception:
-            pass
-        for t in self._tasks:
-            t.cancel()
 
     async def run(self) -> None:
         self._call.on_hangup(self._on_hangup)
@@ -245,7 +237,7 @@ class GeminiBookingBridge:
         to_model = asyncio.create_task(self._to_model())
         from_model = asyncio.create_task(self._from_model())
         self._tasks = [to_model, from_model]
-        await asyncio.gather(to_model, from_model, return_exceptions=True)
+        await self._run_tasks([to_model, from_model])
 
     async def _to_model(self) -> None:
         try:
@@ -260,12 +252,13 @@ class GeminiBookingBridge:
                 )
         except Exception:
             if not self._terminated:
-                logger.exception("stream to Gemini failed")
+                raise
 
     async def _from_model(self) -> None:
         try:
             while not self._terminated:
                 async for response in self._live.receive():
+                    self._observe_response(response)
                     sc = response.server_content
                     if sc and sc.interrupted:
                         await self._call.clear_send_audio_buffer()
@@ -274,7 +267,7 @@ class GeminiBookingBridge:
                         for part in sc.model_turn.parts or []:
                             if part.inline_data and part.inline_data.data:
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning("Buffer full - drop audio")
                                 except CallClosedError:
@@ -298,60 +291,50 @@ class GeminiBookingBridge:
                             function_responses=responses
                         )
                         if self._end_call:
-                            logger.info(
-                                "Closing turn active — waiting %.1fs for goodbye audio to finish...",
-                                CLOSING_GRACE_SECONDS,
-                            )
-                            await asyncio.sleep(CLOSING_GRACE_SECONDS)
-                            self._terminated = True
-                            try:
-                                await self._call.disconnect()
-                            except Exception:
-                                pass
-                            return
+                            self._request_end_call(disconnect=False)
         except CallClosedError:
-            pass
+            await self._on_hangup(None)
         except Exception:
             if not self._terminated:
-                logger.exception("receive from Gemini failed")
+                raise
 
 
 async def handle_call(call: Call) -> None:
-    _LAST_BOOKING["value"] = None
-    phone = call.participant.value if call.participant else "unknown"
-    config = types.LiveConnectConfig(
-        response_modalities=[types.Modality.AUDIO],
-        speech_config=types.SpeechConfig(
-            voice_config=types.VoiceConfig(
-                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Zephyr")
-            )
-        ),
-        tools=[types.Tool(function_declarations=[LIST_TOOL, BOOK_TOOL, END_CALL_TOOL])],
-        system_instruction=(
-            SYSTEM_INSTRUCTION
-            + f"\nCaller's line number on this call is {phone}; "
-            "prefer the phone number the patient states aloud when they give one."
-        ),
-    )
+    async with managed_call(call):
+        _LAST_BOOKING["value"] = None
+        phone = call.participant.value if call.participant else "unknown"
+        config = types.LiveConnectConfig(
+            response_modalities=[types.Modality.AUDIO],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Zephyr")
+                )
+            ),
+            tools=[types.Tool(function_declarations=[LIST_TOOL, BOOK_TOOL, END_CALL_TOOL])],
+            system_instruction=(
+                SYSTEM_INSTRUCTION
+                + f"\nCaller's line number on this call is {phone}; "
+                "prefer the phone number the patient states aloud when they give one."
+            ),
+        )
 
-    async with genai_client.aio.live.connect(model=MODEL, config=config) as live:
-        answered = await call.answer()
-        if not answered:
-            logger.error(
-                "answer failed: %s (%s)",
-                answered.error_message,
-                answered.error_code,
-            )
-            return
-        await GeminiBookingBridge(call, live).run()
-
-    try:
-        await call.close()
-    except CallClosedError:
-        pass
+        async with connect_live(model=MODEL, config=config) as live:
+            answered = await call.answer()
+            if not answered:
+                logger.error(
+                    "answer failed: %s (%s)",
+                    answered.error_message,
+                    answered.error_code,
+                )
+                return
+            await GeminiBookingBridge(call, live).run()
 
 
 async def main() -> None:
+    if not os.getenv("AGENTDUET_API_KEY") or not os.getenv("AGENTDUET_CONNECTOR_UUID"):
+        raise SystemExit("Set AGENTDUET_API_KEY and AGENTDUET_CONNECTOR_UUID")
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        raise SystemExit("Set GEMINI_API_KEY or GOOGLE_API_KEY")
     config = SessionManagerConfig.create(
         api_key=os.environ["AGENTDUET_API_KEY"],
         connector_uuid=os.environ["AGENTDUET_CONNECTOR_UUID"],
@@ -368,10 +351,6 @@ async def main() -> None:
                 await handle_call(call)
             except Exception:
                 logger.exception("Call %s failed", call.id)
-                try:
-                    await call.close()
-                except Exception:
-                    pass
 
         await sm.run_forever()
 

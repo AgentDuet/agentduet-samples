@@ -36,6 +36,7 @@ RULES:
 - Never say "This is an automated feedback call" or speak robotic paragraphs.
 - If the passenger asks why you're calling, clarify warmly in 1 short sentence.
 - Always call `record_feedback` after collecting responses.
+- If recording returns an error, do not claim the feedback was saved. Ask for missing or invalid answers, or explain a storage failure.
 - Always call `end_call` after saying goodbye.
 """.strip()
 
@@ -47,6 +48,8 @@ RECORD_FEEDBACK_TOOL = types.FunctionDeclaration(
         "properties": {
             "comfort_rating": {
                 "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
                 "description": "Passenger comfort rating from 1 to 5.",
             },
             "on_time": {

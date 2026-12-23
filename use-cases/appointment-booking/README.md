@@ -64,3 +64,9 @@ pip install -r requirements.txt
 cp .env.example .env   # fill AGENTDUET_*, GEMINI_API_KEY, optional Calendar/Telegram
 python main.py
 ```
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.
