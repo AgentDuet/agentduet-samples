@@ -17,11 +17,8 @@ from agentduet.call import CommandResult
 
 from gemini_runtime import GeminiBridge, connect_live, finish_call, managed_call, outbound_status
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def load_sample(folder):
-    directory = ROOT / 'use-cases' / folder
+def load_sample():
+    directory = Path(__file__).resolve().parent
     loaded = {}
     # Import with dotenv disabled and fake/empty environment. Preserve other tests' modules.
     with patch.dict(os.environ, {}, clear=True), patch('dotenv.load_dotenv', return_value=False), patch('google.genai.Client', side_effect=AssertionError('Client created during import')):

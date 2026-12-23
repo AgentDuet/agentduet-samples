@@ -16,7 +16,7 @@ from test_helpers import FakeCall, load_sample
 class OutboundTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.feedback = load_sample('outbound-feedback')
+        cls.feedback = load_sample()
 
     def test_feedback_validation_and_persistence(self):
         tools = self.feedback['tools']
