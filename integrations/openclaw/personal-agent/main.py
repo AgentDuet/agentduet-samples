@@ -14,8 +14,9 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from gemini_runtime import GeminiBridge, connect_live, managed_call
+
 from dotenv import load_dotenv
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai.live import AsyncSession
@@ -45,10 +46,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
-MODEL = "models/gemini-3.1-flash-live-preview"
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 VOICE = os.getenv("GEMINI_VOICE", "Zephyr").strip() or "Zephyr"
 AGENT_NAME = os.getenv("AGENT_NAME", "Ada").strip() or "Ada"
-HANDOFF_GRACE_SECONDS = float(os.getenv("HANDOFF_AUDIO_GRACE_SECONDS", "2.5"))
 UTTERANCE_SILENCE_SECONDS = float(os.getenv("UTTERANCE_SILENCE_SECONDS", "1.4"))
 FILLER = os.getenv("OPENCLAW_FILLER", "1").strip().lower() in (
     "1",
@@ -89,11 +89,6 @@ END_TOOL = types.FunctionDeclaration(
     parameters={"type": "object", "properties": {}, "required": []},
 )
 
-genai_client = genai.Client(
-    vertexai=False,
-    api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"),
-)
-
 
 def _transcription_text(sc: Any) -> str:
     t = getattr(sc, "input_transcription", None)
@@ -102,7 +97,7 @@ def _transcription_text(sc: Any) -> str:
     return (getattr(t, "text", None) or "").strip()
 
 
-class PersonalAgentBridge:
+class PersonalAgentBridge(GeminiBridge):
     def __init__(
         self,
         call: Call,
@@ -110,6 +105,7 @@ class PersonalAgentBridge:
         openclaw: OpenClawGateway,
         session_user: str,
     ) -> None:
+        super().__init__()
         self._call = call
         self._live = live
         self._openclaw = openclaw
@@ -123,19 +119,6 @@ class PersonalAgentBridge:
         self._allow_audio = False
         self._lock = asyncio.Lock()
 
-    async def _on_hangup(self, _evt: Any) -> None:
-        self._terminated = True
-        if self._ask_task:
-            self._ask_task.cancel()
-        if self._silence_task:
-            self._silence_task.cancel()
-        try:
-            await self._live.close()
-        except Exception:
-            pass
-        for t in self._tasks:
-            t.cancel()
-
     async def run(self) -> None:
         self._call.on_hangup(self._on_hangup)
         self._tasks = [
@@ -145,7 +128,13 @@ class PersonalAgentBridge:
         self._ask_task = asyncio.create_task(
             self._openclaw_turn(GREET_PROMPT, filler=False)
         )
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        try:
+            await self._run_tasks(self._tasks)
+        finally:
+            pending = [t for t in (self._ask_task, self._silence_task) if t is not None]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _speak(self, tag: str, text: str) -> None:
         if self._terminated or not text.strip():
@@ -224,27 +213,23 @@ class PersonalAgentBridge:
                     )
                 )
         except (ConnectionClosed, CallClosedError):
-            pass
+            if not self._terminated:
+                raise
         except Exception:
             if not self._terminated:
-                logger.exception("stream to Gemini failed")
+                raise
 
     async def _from_model(self) -> None:
         try:
             while not self._terminated:
                 async for response in self._live.receive():
+                    self._observe_response(response)
                     if self._terminated:
                         return
                     if response.tool_call:
                         await self._handle_tools(response)
                         if self._end:
-                            await asyncio.sleep(HANDOFF_GRACE_SECONDS)
-                            self._terminated = True
-                            try:
-                                await self._call.disconnect()
-                            except Exception:
-                                logger.exception("disconnect after end_call failed")
-                            return
+                            self._request_end_call(disconnect=False)
                         continue
 
                     sc = response.server_content
@@ -284,18 +269,19 @@ class PersonalAgentBridge:
                         for part in sc.model_turn.parts or []:
                             if part.inline_data and part.inline_data.data:
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning("Buffer full — drop audio")
                                 except CallClosedError:
                                     return
         except (ConnectionClosed, genai_errors.APIError, CallClosedError):
-            pass
+            if not self._terminated:
+                raise
         except asyncio.CancelledError:
             raise
         except Exception:
             if not self._terminated:
-                logger.exception("receive from Gemini failed")
+                raise
 
     async def _handle_tools(self, response: Any) -> None:
         responses = []
@@ -327,22 +313,23 @@ def _live_config() -> types.LiveConnectConfig:
 
 
 async def handle_call(call: Call, openclaw: OpenClawGateway) -> None:
-    from_number = call.participant.value if call.participant else "unknown"
-    session_user = f"call:{call.id}"
-    logger.info("Personal OpenClaw agent for %s session=%s", from_number, session_user)
+    async with managed_call(call):
+        from_number = call.participant.value if call.participant else "unknown"
+        session_user = f"call:{call.id}"
+        logger.info("Personal OpenClaw agent for %s session=%s", from_number, session_user)
 
-    async with genai_client.aio.live.connect(
-        model=MODEL, config=_live_config()
-    ) as live:
-        answered = await call.answer()
-        if not answered:
-            logger.error(
-                "answer failed: %s (%s)",
-                answered.error_message,
-                answered.error_code,
-            )
-            return
-        await PersonalAgentBridge(call, live, openclaw, session_user).run()
+        async with connect_live(
+            model=MODEL, config=_live_config()
+        ) as live:
+            answered = await call.answer()
+            if not answered:
+                logger.error(
+                    "answer failed: %s (%s)",
+                    answered.error_message,
+                    answered.error_code,
+                )
+                return
+            await PersonalAgentBridge(call, live, openclaw, session_user).run()
 
 
 async def main() -> None:
@@ -402,10 +389,6 @@ async def main() -> None:
                     await handle_call(call, openclaw)
                 except Exception:
                     logger.exception("Call %s failed", call.id)
-                    try:
-                        await call.close()
-                    except Exception:
-                        pass
 
             await sm.run_forever()
     finally:

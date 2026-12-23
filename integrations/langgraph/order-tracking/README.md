@@ -95,3 +95,8 @@ Call your AgentDuet connector number.
 ## Notes
 
 - Restarting `main.py` reloads seed orders from disk (in-memory cancels/address edits reset).
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.

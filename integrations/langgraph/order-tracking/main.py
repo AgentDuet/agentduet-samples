@@ -13,8 +13,10 @@ import os
 from pathlib import Path
 from typing import Any
 
+
+from gemini_runtime import GeminiBridge, connect_live, managed_call
+
 from dotenv import load_dotenv
-from google import genai
 from google.genai import types
 from google.genai.live import AsyncSession
 
@@ -46,18 +48,15 @@ logger = logging.getLogger(__name__)
 SAMPLE_RATE = 24000
 MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 
-genai_client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-)
 
-
-class GeminiOrderBridge:
+class GeminiOrderBridge(GeminiBridge):
     def __init__(
         self,
         call: Call,
         live: AsyncSession,
         order_session: OrderSession,
     ):
+        super().__init__()
         self._call = call
         self._live = live
         self._orders = order_session
@@ -65,42 +64,6 @@ class GeminiOrderBridge:
         self._hang_up_requested = False
         self._tasks: list[asyncio.Task] = []
 
-    async def _on_hangup(self, _evt: Any) -> None:
-        self._terminated = True
-        try:
-            await self._live.close()
-        except Exception:
-            pass
-        for t in self._tasks:
-            t.cancel()
-
-    async def _agent_hang_up(self) -> None:
-        """Let goodbye audio drain, then close the call."""
-        logger.info("Agent hanging up call %s", self._call.id)
-        try:
-            for _ in range(50):  # up to ~5s for goodbye audio
-                if await self._call.get_send_audio_buffer_size() == 0:
-                    break
-                await asyncio.sleep(0.1)
-        except CallClosedError:
-            self._terminated = True
-            return
-        try:
-            result = await self._call.close()
-            if not result:
-                logger.error(
-                    "Hang up failed for %s: %s (%s)",
-                    self._call.id,
-                    result.error_message,
-                    result.error_code,
-                )
-        except CallClosedError:
-            pass
-        self._terminated = True
-        try:
-            await self._live.close()
-        except Exception:
-            pass
 
     async def run(self) -> None:
         self._call.on_hangup(self._on_hangup)
@@ -108,7 +71,7 @@ class GeminiOrderBridge:
         to_model = asyncio.create_task(self._to_model())
         from_model = asyncio.create_task(self._from_model())
         self._tasks = [to_model, from_model]
-        await asyncio.gather(to_model, from_model, return_exceptions=True)
+        await self._run_tasks([to_model, from_model])
 
     async def _to_model(self) -> None:
         try:
@@ -123,12 +86,13 @@ class GeminiOrderBridge:
                 )
         except Exception:
             if not self._terminated:
-                logger.exception("stream to Gemini failed")
+                raise
 
     async def _from_model(self) -> None:
         try:
             while not self._terminated:
                 async for response in self._live.receive():
+                    self._observe_response(response)
                     if self._terminated:
                         return
                     sc = response.server_content
@@ -139,7 +103,7 @@ class GeminiOrderBridge:
                         for part in sc.model_turn.parts or []:
                             if part.inline_data and part.inline_data.data:
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning("Buffer full - drop audio")
                                 except CallClosedError:
@@ -162,48 +126,42 @@ class GeminiOrderBridge:
                             function_responses=responses
                         )
                         if self._hang_up_requested:
-                            # Brief pause so a same-turn goodbye can start playing.
-                            await asyncio.sleep(0.4)
-                            await self._agent_hang_up()
-                            return
+                            self._request_end_call(disconnect=False)
         except CallClosedError:
-            pass
+            await self._on_hangup(None)
         except Exception:
             if not self._terminated:
-                logger.exception("receive from Gemini failed")
+                raise
 
 
 async def handle_call(call: Call) -> None:
-    orders.reload_orders()
-    order_session = OrderSession(thread_id=call.id)
+    async with managed_call(call):
+        orders.reload_orders()
+        order_session = OrderSession(thread_id=call.id)
 
-    config = types.LiveConnectConfig(
-        response_modalities=[types.Modality.AUDIO],
-        speech_config=types.SpeechConfig(
-            voice_config=types.VoiceConfig(
-                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Zephyr")
-            )
-        ),
-        tools=[types.Tool(function_declarations=order_session.gemini_declarations())],
-        system_instruction=SYSTEM_PROMPT,
-    )
+        config = types.LiveConnectConfig(
+            response_modalities=[types.Modality.AUDIO],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Zephyr")
+                )
+            ),
+            tools=[types.Tool(function_declarations=order_session.gemini_declarations())],
+            system_instruction=SYSTEM_PROMPT,
+        )
 
-    async with genai_client.aio.live.connect(model=MODEL, config=config) as live:
-        answered = await call.answer()
-        if not answered:
-            logger.error(
-                "answer failed: %s (%s)",
-                answered.error_message,
-                answered.error_code,
-            )
-            return
-        await GeminiOrderBridge(call, live, order_session).run()
+        async with connect_live(model=MODEL, config=config) as live:
+            answered = await call.answer()
+            if not answered:
+                logger.error(
+                    "answer failed: %s (%s)",
+                    answered.error_message,
+                    answered.error_code,
+                )
+                return
+            await GeminiOrderBridge(call, live, order_session).run()
 
-    logger.info("Call %s graph snapshot=%s", call.id, order_session.snapshot())
-    try:
-        await call.close()
-    except CallClosedError:
-        pass
+        logger.info("Call %s graph snapshot=%s", call.id, order_session.snapshot())
 
 
 async def main() -> None:
@@ -232,10 +190,6 @@ async def main() -> None:
                 await handle_call(call)
             except Exception:
                 logger.exception("Call %s failed", call.id)
-                try:
-                    await call.close()
-                except Exception:
-                    pass
 
         await sm.run_forever()
 
