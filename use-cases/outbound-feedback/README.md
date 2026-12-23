@@ -112,3 +112,8 @@ python main.py
 - [Gemini Live Integration](https://docs.agentduet.com/integrations/gemini-live)
 - [Call Commands](https://docs.agentduet.com/concepts/call-commands)
 - [SDK Reference](https://docs.agentduet.com/reference/api-reference)
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.
