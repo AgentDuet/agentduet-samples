@@ -229,7 +229,7 @@ class PersonalAgentBridge(GeminiBridge):
                     if response.tool_call:
                         await self._handle_tools(response)
                         if self._end:
-                            self._request_end_call(disconnect=False)
+                            self._request_end_call(disconnect=True)
                         continue
 
                     sc = response.server_content
