@@ -50,7 +50,7 @@ async def finish_call(call: Any, *, disconnect: bool = False) -> None:
         result = await asyncio.wait_for(command(), timeout=15)
     except CallClosedError:
         return
-    if not result:
+    if result is not None and not result:
         code = getattr(result, "error_code", None) or "UNKNOWN"
         raise RuntimeError(f"Call {'disconnect' if disconnect else 'close'} failed ({code})")
 
@@ -61,7 +61,7 @@ async def managed_call(call: Any, *, disconnect: bool = False):
     try:
         yield call
     finally:
-        primary_error = sys.exception()
+        primary_error = sys.exc_info()[1]
         try:
             await finish_call(call, disconnect=disconnect)
         except Exception as exc:
@@ -137,12 +137,24 @@ class GeminiBridge:
         await self._closing.wait()
         try:
             await asyncio.wait_for(self._turn_finished.wait(), self._closing_timeout)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             logger.warning("Timed out waiting for Gemini's closing turn")
+        from agentduet import CallClosedError
+
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._closing_timeout
         while loop.time() < deadline and not self._terminated:
-            size = await self._call.get_send_audio_buffer_size()
+            remaining = max(0.05, deadline - loop.time())
+            try:
+                size = await asyncio.wait_for(
+                    self._call.get_send_audio_buffer_size(), timeout=remaining
+                )
+            except CallClosedError:
+                self._terminated = True
+                break
+            except asyncio.TimeoutError:
+                logger.warning("Timed out waiting for closing audio playback")
+                break
             if size == 0 and loop.time() >= self._playback_until:
                 break
             await asyncio.sleep(0.05)
@@ -168,7 +180,7 @@ class GeminiBridge:
             if not self._terminated:
                 raise RuntimeError("Audio stream ended before the call was terminated")
         finally:
-            primary_error = sys.exception()
+            primary_error = sys.exc_info()[1]
             self._terminated = True
             for task in watched:
                 # A successful SDK close can emit hangup before it finishes

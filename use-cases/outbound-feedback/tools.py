@@ -104,14 +104,15 @@ def handle_record_feedback_tool(
         save_feedback_record(record, log_path=log_path)
     except OSError:
         return {"status": "error", "error": "Feedback could not be saved; do not claim success"}, None
-    return {
+    result = {
         "status": "success",
         "trip_id": trip_id,
         "comfort_rating": comfort_rating,
         "on_time": on_time,
         "driver_and_cleanliness": driver_and_cleanliness,
         "complaint_logged": complaint_logged,
-    }, record
+    }
+    return result, record
 
 
 def log_outbound_disposition(

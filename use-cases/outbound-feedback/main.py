@@ -112,7 +112,7 @@ class GeminiLiveFeedbackBridge(GeminiBridge):
         finally:
             # Save an incomplete/failed outcome once, including setup and stream failures.
             if self.record is None:
-                error = sys.exception()
+                error = sys.exc_info()[1]
                 failed = error is not None and not isinstance(error, asyncio.CancelledError)
                 self.record = TripFeedbackRecord(
                     trip_id=self._trip_id,
@@ -272,12 +272,13 @@ async def dial_passenger_for_feedback(
     trip_id: str = "NYC-DC-EXP",
 ) -> TripFeedbackRecord:
     """Place an outbound feedback call and handle both answered and unanswered outcomes cleanly."""
+    masked_phone = f"***-{passenger_phone[-4:]}" if len(passenger_phone) >= 4 else "****"
     logger.info(
         "Preparing outbound feedback call for Trip %s (%s -> %s) to passenger %s (originating: %s)...",
         trip_id,
         ORIGIN_CITY,
         DESTINATION_CITY,
-        passenger_phone,
+        masked_phone,
         subscriber,
     )
 
