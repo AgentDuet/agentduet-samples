@@ -90,6 +90,7 @@ class GeminiLiveFeedbackBridge(GeminiBridge):
         self._tool_results: dict[str, dict[str, Any]] = {}
 
     async def run(self) -> TripFeedbackRecord:
+        primary_error: BaseException | None = None
         try:
             self._call.on_hangup(self._on_hangup)
 
@@ -109,11 +110,13 @@ class GeminiLiveFeedbackBridge(GeminiBridge):
             self._tasks = [to_model, from_model]
 
             await self._run_tasks([to_model, from_model])
+        except BaseException as exc:
+            primary_error = exc
+            raise
         finally:
             # Save an incomplete/failed outcome once, including setup and stream failures.
             if self.record is None:
-                error = sys.exc_info()[1]
-                failed = error is not None and not isinstance(error, asyncio.CancelledError)
+                failed = primary_error is not None and not isinstance(primary_error, asyncio.CancelledError)
                 self.record = TripFeedbackRecord(
                     trip_id=self._trip_id,
                     passenger_phone=self._passenger_phone,
@@ -124,7 +127,12 @@ class GeminiLiveFeedbackBridge(GeminiBridge):
                                  "AGENT_ENDED" if self._closing.is_set() else "CALL_ENDED"),
                     call_duration_seconds=round(asyncio.get_running_loop().time() - self._start_time, 2),
                 )
-                save_feedback_record(self.record)
+                try:
+                    save_feedback_record(self.record)
+                except OSError:
+                    if primary_error is None:
+                        raise
+                    logger.error("Failed to persist fallback feedback record after error")
         return self.record
 
     async def _to_model(self, party: Any) -> None:
