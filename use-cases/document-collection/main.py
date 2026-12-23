@@ -123,7 +123,7 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
         finally:
             # Save an incomplete/failed outcome once, including setup and stream failures.
             if self.record is None:
-                error = sys.exception()
+                error = sys.exc_info()[1]
                 failed = error is not None and not isinstance(error, asyncio.CancelledError)
                 self.record = RemittanceNotificationRecord(
                     remittance_id=self._remittance_id,
@@ -136,6 +136,7 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
                     call_duration_seconds=round(asyncio.get_running_loop().time() - self._start_time, 2),
                 )
                 save_remittance_record(self.record)
+
         return self.record
 
     async def _to_model(self, party: Any) -> None:

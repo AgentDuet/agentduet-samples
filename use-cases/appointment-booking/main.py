@@ -247,6 +247,8 @@ class GeminiBookingBridge(GeminiBridge):
                         mime_type=f"audio/pcm;rate={SAMPLE_RATE}",
                     )
                 )
+        except CallClosedError:
+            await self._on_hangup(None)
         except Exception:
             if not self._terminated:
                 raise
