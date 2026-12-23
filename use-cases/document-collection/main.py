@@ -101,6 +101,7 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
         self._tool_results: dict[str, dict[str, Any]] = {}
 
     async def run(self) -> RemittanceNotificationRecord:
+        primary_error: BaseException | None = None
         try:
             self._call.on_hangup(self._on_hangup)
 
@@ -120,11 +121,13 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
             self._tasks = [to_model, from_model]
 
             await self._run_tasks([to_model, from_model])
+        except BaseException as exc:
+            primary_error = exc
+            raise
         finally:
             # Save an incomplete/failed outcome once, including setup and stream failures.
             if self.record is None:
-                error = sys.exc_info()[1]
-                failed = error is not None and not isinstance(error, asyncio.CancelledError)
+                failed = primary_error is not None and not isinstance(primary_error, asyncio.CancelledError)
                 self.record = RemittanceNotificationRecord(
                     remittance_id=self._remittance_id,
                     recipient_phone=self._recipient_phone,
@@ -135,7 +138,12 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
                                  "AGENT_ENDED" if self._closing.is_set() else "CALL_ENDED"),
                     call_duration_seconds=round(asyncio.get_running_loop().time() - self._start_time, 2),
                 )
-                save_remittance_record(self.record)
+                try:
+                    save_remittance_record(self.record)
+                except OSError:
+                    if primary_error is None:
+                        raise
+                    logger.error("Failed to persist fallback remittance record after error")
 
         return self.record
 

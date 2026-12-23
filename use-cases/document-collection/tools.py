@@ -47,10 +47,15 @@ def save_remittance_record(
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(record.to_jsonl() + "\n")
+        masked_phone = (
+            f"***-{record.recipient_phone[-4:]}"
+            if len(record.recipient_phone) >= 4
+            else "****"
+        )
         logger.info(
             "💾 Saved %s notification record for %s (Status: %s, Disposition: %s) to %s",
             record.remittance_id,
-            record.recipient_phone,
+            masked_phone,
             record.call_status,
             record.disposition,
             log_path.name,
