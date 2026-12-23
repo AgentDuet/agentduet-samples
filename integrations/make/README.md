@@ -105,3 +105,9 @@ A conversational realtime voice reservation system for hospitality that connects
    ```bash
    python main.py
    ```
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

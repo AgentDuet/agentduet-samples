@@ -1,9 +1,15 @@
 import asyncio
+import sys
+from pathlib import Path
 import logging
 import os
 
+
+# Gemini runtime is shared within integrations; keep it when copying this sample.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integrations"))
+from gemini_runtime import connect_live, managed_call
+
 from dotenv import load_dotenv
-from google import genai
 
 from agentduet import (
     CallAudioConfig,
@@ -34,8 +40,7 @@ n8n_client = N8nReservationClient()
 
 # Gemini Live Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-2.0-flash-exp")
-genai_client = genai.Client(vertexai=False, api_key=GEMINI_API_KEY)
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 
 
 async def main():
@@ -75,11 +80,11 @@ async def main():
         async def on_call(noti: IncomingCallNotification):
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
-            caller_phone = str(getattr(call.caller, "address", call.caller) or "+15551234567")
+            caller_phone = str(getattr(call.caller, "address", call.caller) or "")
             logger.info("Incoming reservation call %s from %s", call.id, caller_phone)
 
             try:
-                async with genai_client.aio.live.connect(
+                async with managed_call(call), connect_live(
                     model=MODEL,
                     config=gemini_live_config,
                 ) as gemini_session:

@@ -92,3 +92,9 @@ Call your AgentDuet connector number.
 - Keep AgentDuet and Pipecat at 24 kHz mono PCM for Gemini Live.
 - If you see NLTK `Blocked import of regex from current working directory`, recreate the venv outside this folder and reactivate it.
 - Emergency guidance must never invent or speak a phone number.
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

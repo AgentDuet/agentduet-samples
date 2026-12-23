@@ -147,3 +147,9 @@ Python talks to OpenClaw over HTTP. There is no OpenClaw pip package and no
 - [OpenClaw chat completions](https://docs.openclaw.ai/gateway/openai-http-api)
 - [Gemini Live](https://docs.agentduet.com/integrations/gemini-live)
 - [Notify-only Slack sample](../after-hours-voicemail)
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

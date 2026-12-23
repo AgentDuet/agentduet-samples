@@ -56,3 +56,9 @@ omnibank-servicing/
 
 - [Docs: MCP integration](https://docs.agentduet.com/integrations/mcp)
 - [Gemini Live](https://docs.agentduet.com/integrations/gemini-live)
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

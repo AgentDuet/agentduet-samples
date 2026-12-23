@@ -1,4 +1,6 @@
 import asyncio
+import sys
+from pathlib import Path
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -14,6 +16,11 @@ from google.genai.live import AsyncSession
 from websockets import ConnectionClosed
 
 from make_client import MakeHotelClient
+
+
+# Gemini runtime is shared within integrations; keep it when copying this sample.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integrations"))
+from gemini_runtime import GeminiBridge
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +147,7 @@ def build_gemini_config(voice_name: str = DEFAULT_VOICE) -> types.LiveConnectCon
     )
 
 
-class HotelReservationVoiceAgent:
+class HotelReservationVoiceAgent(GeminiBridge):
     """Conversational voice agent connecting AgentDuet telephony with Gemini Live
 
     speech model and Make.com webhook automation.
@@ -153,6 +160,7 @@ class HotelReservationVoiceAgent:
         make_client: MakeHotelClient,
         caller_phone: str = "",
     ):
+        super().__init__()
         self._call = call
         self._gemini = gemini_session
         self._make = make_client
@@ -160,23 +168,6 @@ class HotelReservationVoiceAgent:
         self._send_task: Optional[asyncio.Task] = None
         self._recv_task: Optional[asyncio.Task] = None
         self._terminated = False
-
-    async def _on_hangup(self, _evt: Any) -> None:
-        """Cleans up audio tasks and Gemini session on call hangup."""
-        logger.info("Call %s hangup event received", self._call.id)
-        self._terminated = True
-        try:
-            await self._gemini.close()
-        except Exception:
-            pass
-
-        for task in (self._send_task, self._recv_task):
-            if task:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, genai_errors.APIError):
-                    pass
 
     async def run(self) -> None:
         """Starts bidirectional audio streaming between AgentDuet and Gemini Live."""
@@ -202,7 +193,7 @@ class HotelReservationVoiceAgent:
         self._send_task = asyncio.create_task(self._stream_to_gemini())
         self._recv_task = asyncio.create_task(self._receive_from_gemini())
 
-        await asyncio.gather(self._send_task, self._recv_task, return_exceptions=True)
+        await self._run_tasks([self._send_task, self._recv_task])
 
     async def _stream_to_gemini(self) -> None:
         """Pipes incoming caller audio chunks from AgentDuet to Gemini Live."""
@@ -217,16 +208,18 @@ class HotelReservationVoiceAgent:
                     )
                 )
         except ConnectionClosed:
-            pass
+            if not self._terminated:
+                raise
         except Exception as e:
             if not self._terminated:
-                logger.exception("Error streaming caller audio to Gemini: %s", e)
+                raise
 
     async def _receive_from_gemini(self) -> None:
         """Receives Gemini Live audio output and routes tool calls to Make.com."""
         try:
             while not self._terminated:
                 async for response in self._gemini.receive():
+                    self._observe_response(response)
                     if self._terminated:
                         return
 
@@ -262,23 +255,36 @@ class HotelReservationVoiceAgent:
                         for part in server_content.model_turn.parts or []:
                             if part.inline_data and isinstance(part.inline_data.data, bytes):
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning("Send audio buffer full, dropping chunk")
                                 except CallClosedError:
                                     return
         except (ConnectionClosed, genai_errors.APIError):
-            logger.debug("Gemini session closed normally")
+            if not self._terminated:
+                raise
         except asyncio.CancelledError:
             raise
         except CallClosedError:
-            logger.debug("Telephone call closed by caller")
+            await self._on_hangup(None)
         except Exception as e:
             if not self._terminated:
-                logger.exception("Error receiving from Gemini: %s", e)
+                raise
 
     async def dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatches Gemini function calls directly to Make.com webhooks."""
+        if tool_name in {"check_room_availability", "create_hotel_booking"}:
+            required = ["check_in", "check_out"]
+            if tool_name == "create_hotel_booking":
+                required += ["guest_name", "guest_email", "room_type"]
+            if any(not isinstance(args.get(key), str) or not args[key].strip() for key in required):
+                return {"status": "error", "error": "Ask for missing booking details", "required": required}
+            if "guests" in args and (type(args["guests"]) is not int or args["guests"] < 1):
+                return {"status": "error", "error": "guests must be a positive integer"}
+            if tool_name == "create_hotel_booking":
+                rate = args.get("nightly_rate")
+                if type(rate) not in (int, float) or rate < 0:
+                    return {"status": "error", "error": "Use the nightly_rate returned by availability"}
         if tool_name == "check_room_availability":
             check_in = str(args.get("check_in", ""))
             check_out = str(args.get("check_out", ""))

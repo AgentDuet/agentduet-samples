@@ -19,8 +19,11 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, Optional
 
+# Gemini runtime is shared within integrations; keep it when copying this sample.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "integrations"))
+from gemini_runtime import GeminiBridge, connect_live, managed_call
+
 from dotenv import load_dotenv
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai.live import AsyncSession
@@ -50,15 +53,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
-MODEL = "models/gemini-3.1-flash-live-preview"
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 VOICE = "Zephyr"
 MCP_SERVER = HERE / "mcp_tools_server.py"
 AGENT_NAME = "May"
 
-genai_client = genai.Client(
-    vertexai=False,
-    api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"),
-)
 
 PERSONA = (
     f"You are {AGENT_NAME}, a warm, professional phone concierge for OmniBank credit cards. "
@@ -132,29 +131,16 @@ class McpTools:
         return {"status": "ok"}
 
 
-class McpAgentIntegration:
+class McpAgentIntegration(GeminiBridge):
     """Bridges call audio to Gemini Live and routes tool calls to MCP."""
 
     def __init__(self, call: Call, gemini_session: AsyncSession, mcp: McpTools):
+        super().__init__()
         self._call = call
         self._gemini = gemini_session
         self._mcp = mcp
         self._send_task: Optional[asyncio.Task] = None
         self._recv_task: Optional[asyncio.Task] = None
-
-    async def _on_hangup(self, _evt) -> None:
-        logger.info("Call hung up")
-        try:
-            await self._gemini.close()
-        except Exception:
-            logger.exception("Error closing Gemini session")
-        for task in (self._send_task, self._recv_task):
-            if task:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, genai_errors.APIError):
-                    pass
 
     async def run(self) -> None:
         self._call.on_hangup(self._on_hangup)
@@ -167,7 +153,7 @@ class McpAgentIntegration:
         )
         self._send_task = asyncio.create_task(self._stream_to_gemini())
         self._recv_task = asyncio.create_task(self._receive_from_gemini())
-        await asyncio.gather(self._send_task, self._recv_task, return_exceptions=True)
+        await self._run_tasks([self._send_task, self._recv_task])
 
     async def _stream_to_gemini(self) -> None:
         try:
@@ -179,15 +165,17 @@ class McpAgentIntegration:
                     )
                 )
         except ConnectionClosed:
-            pass
+            if not self._terminated:
+                raise
         except Exception:
-            logger.exception("Error streaming to Gemini")
-            raise
+            if not self._terminated:
+                raise
 
     async def _receive_from_gemini(self) -> None:
         try:
             while True:
                 async for response in self._gemini.receive():
+                    self._observe_response(response)
                     if response.tool_call:
                         for fc in response.tool_call.function_calls:
                             args = dict(fc.args or {})
@@ -217,20 +205,21 @@ class McpAgentIntegration:
                                 part.inline_data.data, bytes
                             ):
                                 try:
-                                    await self._call.send_audio(part.inline_data.data)
+                                    await self._send_audio(part.inline_data.data)
                                 except BufferFullError:
                                     logger.warning(
                                         "Send buffer full; dropping audio chunk"
                                     )
         except (ConnectionClosed, genai_errors.APIError):
-            logger.debug("Gemini session closed")
+            if not self._terminated:
+                raise
         except asyncio.CancelledError:
             raise
         except CallClosedError:
-            logger.debug("Call closed; stopping stream from Gemini")
+            await self._on_hangup(None)
         except Exception:
-            logger.exception("Error streaming from Gemini")
-            raise
+            if not self._terminated:
+                raise
 
 
 def build_live_config(mcp: McpTools) -> types.LiveConnectConfig:
@@ -280,7 +269,7 @@ async def main() -> None:
             call = await session.process_call(noti)
             logger.info("Incoming call=%s caller=%s", call.id, call.caller)
             try:
-                async with genai_client.aio.live.connect(
+                async with managed_call(call), connect_live(
                     model=MODEL, config=live_config
                 ) as gemini_session:
                     result = await call.answer()
@@ -295,10 +284,6 @@ async def main() -> None:
                     await McpAgentIntegration(call, gemini_session, mcp).run()
             except Exception:
                 logger.exception("Error in MCP agent integration")
-                try:
-                    await call.close()
-                except Exception:
-                    pass
                 raise
 
         await sm.run_forever()

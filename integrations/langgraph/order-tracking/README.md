@@ -95,3 +95,9 @@ Call your AgentDuet connector number.
 ## Notes
 
 - Restarting `main.py` reloads seed orders from disk (in-memory cancels/address edits reset).
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.

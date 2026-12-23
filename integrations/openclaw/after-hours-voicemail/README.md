@@ -93,3 +93,9 @@ after-hours-voicemail/
 - [OpenClaw Slack](https://docs.openclaw.ai/channels/slack)
 - [OpenClaw message CLI](https://docs.openclaw.ai/cli/message)
 - [Use-case baseline (Slack webhook)](../../../use-cases/after-hours-voicemail)
+
+## Shared Gemini runtime
+
+Keep `integrations/gemini_runtime.py` when running or deploying this example.
+See the [Gemini runtime notes](../../../integrations/GEMINI_RUNTIME.md) for connection settings, cleanup behavior,
+offline checks, and caller-ID troubleshooting.
