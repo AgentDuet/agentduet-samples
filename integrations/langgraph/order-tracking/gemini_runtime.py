@@ -6,9 +6,9 @@ This module never loads dotenv files or creates clients during import.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
-import sys
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,11 +30,15 @@ async def connect_live(*, model: str, config: Any):
         http_options=types.HttpOptions(api_version="v1beta"),
     )
     try:
-        async with client.aio as aio_client:
-            async with aio_client.live.connect(model=model, config=config) as live:
-                yield live
+        async with client.aio.live.connect(model=model, config=config) as live:
+            yield live
     finally:
-        client.close()
+        aclose = getattr(client.aio, "aclose", None)
+        if callable(aclose):
+            await aclose()
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
 
 
 async def finish_call(call: Any, *, disconnect: bool = False) -> None:
@@ -58,10 +62,13 @@ async def finish_call(call: Any, *, disconnect: bool = False) -> None:
 @asynccontextmanager
 async def managed_call(call: Any, *, disconnect: bool = False):
     """Clean up on success, setup failure, early return, and cancellation."""
+    primary_error: BaseException | None = None
     try:
         yield call
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        primary_error = sys.exc_info()[1]
         try:
             await finish_call(call, disconnect=disconnect)
         except Exception as exc:
@@ -146,9 +153,9 @@ class GeminiBridge:
         while loop.time() < deadline and not self._terminated:
             remaining = max(0.05, deadline - loop.time())
             try:
-                size = await asyncio.wait_for(
-                    self._call.get_send_audio_buffer_size(), timeout=remaining
-                )
+                size = self._call.get_send_audio_buffer_size()
+                if inspect.isawaitable(size):
+                    size = await asyncio.wait_for(size, timeout=remaining)
             except CallClosedError:
                 self._terminated = True
                 break
@@ -168,19 +175,28 @@ class GeminiBridge:
 
     async def _run_tasks(self, tasks: list[asyncio.Task]) -> None:
         """Stop the peer stream when either stream fails, ends, or is cancelled."""
+        from agentduet import CallClosedError
+
         self._tasks = tasks
         closing = asyncio.create_task(self._close_when_requested())
         hangup = asyncio.create_task(self._hangup.wait())
         watched = [*tasks, closing, hangup]
+        primary_error: BaseException | None = None
         try:
             done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 if not task.cancelled():
-                    task.result()
+                    try:
+                        task.result()
+                    except CallClosedError:
+                        self._terminated = True
+                        return
             if not self._terminated:
                 raise RuntimeError("Audio stream ended before the call was terminated")
+        except BaseException as exc:
+            primary_error = exc
+            raise
         finally:
-            primary_error = sys.exc_info()[1]
             self._terminated = True
             for task in watched:
                 # A successful SDK close can emit hangup before it finishes
