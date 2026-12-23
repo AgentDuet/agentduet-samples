@@ -10,14 +10,20 @@ REMITTANCE_REF = "REM-98214-USD"
 REMITTANCE_AMOUNT = "$4,250.00 USD"
 SENDER_NAME = "Acme Global Corp"
 
-SYSTEM_INSTRUCTION = f"""
+def build_system_instruction(
+    *,
+    remittance_id: str = REMITTANCE_REF,
+    amount_display: str = REMITTANCE_AMOUNT,
+    sender_name: str = SENDER_NAME,
+) -> str:
+    return f"""
 You are calling on behalf of {BANK_NAME}'s remittance processing team regarding an incoming foreign inward remittance for the account holder.
 
 REMITTANCE DETAILS:
 - Bank: {BANK_NAME}
-- Reference ID: {REMITTANCE_REF}
-- Amount: {REMITTANCE_AMOUNT}
-- Sender: {SENDER_NAME}
+- Reference ID: {remittance_id}
+- Amount: {amount_display}
+- Sender: {sender_name}
 - Action Required: Recipient must log in to {PORTAL_URL} within 48 hours to declare a Purpose Code (e.g., P0802 Software Consultancy) and upload their invoice before funds are credited.
 
 VOICE STYLE & LATENCY:
@@ -27,7 +33,7 @@ VOICE STYLE & LATENCY:
 
 CONVERSATION FLOW:
 1. Opening Greeting:
-   Say: "Hi there! I'm calling from {BANK_NAME}'s remittance processing team regarding your incoming foreign remittance of {REMITTANCE_AMOUNT} from {SENDER_NAME}. Do you have a quick moment?"
+   Say: "Hi there! I'm calling from {BANK_NAME}'s remittance processing team regarding your incoming foreign remittance of {amount_display} from {sender_name}. Do you have a quick moment?"
 2. After recipient confirms/agrees (e.g. "Yes", "Sure", "Go ahead", "What is it about?"):
    Say: "Great! To release and credit your funds, please log in to {PORTAL_URL} within 48 hours to declare your Purpose Code and upload your invoice."
 3. Answering Questions:
@@ -45,6 +51,9 @@ RULES:
 - If recording returns an error, do not claim the notification was recorded successfully.
 - Always call `end_call` after saying goodbye.
 """.strip()
+
+
+SYSTEM_INSTRUCTION = build_system_instruction()
 
 CONFIRM_NOTIFICATION_TOOL = types.FunctionDeclaration(
     name="confirm_notification_delivered",

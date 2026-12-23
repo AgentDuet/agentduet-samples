@@ -48,7 +48,7 @@ from prompts import (
     REMITTANCE_AMOUNT,
     REMITTANCE_REF,
     SENDER_NAME,
-    SYSTEM_INSTRUCTION,
+    build_system_instruction,
 )
 from tools import (
     RemittanceNotificationRecord,
@@ -111,7 +111,7 @@ class GeminiLiveRemittanceBridge(GeminiBridge):
             await self._live.send_realtime_input(
                 text=(
                     f"The phone call is connected. Greet the recipient warmly: "
-                    f"'Hi there! I'm calling from {BANK_NAME}'s remittance processing team regarding your incoming foreign remittance of {REMITTANCE_AMOUNT} from {SENDER_NAME}. "
+                    f"'Hi there! I'm calling from {BANK_NAME}'s remittance processing team regarding your incoming foreign remittance of {self._amount_display} from {self._sender_name}. "
                     f"Do you have a quick moment?'"
                 )
             )
@@ -278,7 +278,11 @@ async def dial_recipient_remittance_notice(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME)
                 )
             ),
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=build_system_instruction(
+                remittance_id=remittance_id,
+                amount_display=amount_display,
+                sender_name=sender_name,
+            ),
             tools=[
                 types.Tool(
                     function_declarations=[
