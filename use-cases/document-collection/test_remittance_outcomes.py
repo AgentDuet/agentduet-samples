@@ -4,10 +4,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import prompts
 import tools
 
 
 class RemittanceTests(unittest.TestCase):
+    def test_system_instruction_uses_passed_remittance_details(self):
+        instruction = prompts.build_system_instruction(
+            remittance_id="REM-CUSTOM-42",
+            amount_display="$999.00 USD",
+            sender_name="Custom Sender LLC",
+        )
+        self.assertIn("REM-CUSTOM-42", instruction)
+        self.assertIn("$999.00 USD", instruction)
+        self.assertIn("Custom Sender LLC", instruction)
+        self.assertNotIn(prompts.REMITTANCE_REF, instruction)
+        self.assertNotIn(prompts.REMITTANCE_AMOUNT, instruction)
+        self.assertNotIn(prompts.SENDER_NAME, instruction)
+
     def test_acknowledgment_requires_boolean(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "record.jsonl"
