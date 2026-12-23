@@ -56,3 +56,8 @@ omnibank-servicing/
 
 - [Docs: MCP integration](https://docs.agentduet.com/integrations/mcp)
 - [Gemini Live](https://docs.agentduet.com/integrations/gemini-live)
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.
