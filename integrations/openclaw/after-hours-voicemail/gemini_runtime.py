@@ -206,5 +206,5 @@ class GeminiBridge:
             results = await asyncio.gather(*watched, return_exceptions=True)
             if primary_error is None:
                 for result in results:
-                    if isinstance(result, Exception):
+                    if isinstance(result, Exception) and not isinstance(result, CallClosedError):
                         raise result
