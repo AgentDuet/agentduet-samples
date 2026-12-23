@@ -64,3 +64,8 @@ pip install -r requirements.txt
 cp .env.example .env   # fill AGENTDUET_*, GEMINI_API_KEY, optional Calendar/Telegram
 python main.py
 ```
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.
