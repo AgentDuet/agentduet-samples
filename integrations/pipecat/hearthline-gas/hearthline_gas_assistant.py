@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+from google.genai.types import HttpOptions
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
@@ -47,6 +48,8 @@ from agentduet import (
     SessionManagerConfig,
     new_session_id,
 )
+
+from gemini_runtime import finish_call, managed_call
 
 HERE = Path(__file__).resolve().parent
 load_dotenv(HERE / ".env")
@@ -302,6 +305,7 @@ async def handle_call(call: Call) -> None:
     )
     llm = GeminiLiveLLMService(
         api_key=api_key,
+        http_options=HttpOptions(api_version="v1beta"),
         settings=GeminiLiveLLMService.Settings(
             model=os.getenv(
                 "GEMINI_LIVE_MODEL",
@@ -355,7 +359,7 @@ async def handle_call(call: Call) -> None:
         except CallClosedError:
             pass
         try:
-            await call.close()
+            await finish_call(call)
         except CallClosedError:
             pass
         # close() may already have fired on_hangup; scheduling again is harmless.
@@ -418,7 +422,7 @@ async def handle_call(call: Call) -> None:
         await runner.run(task)
     finally:
         try:
-            await call.close()
+            await finish_call(call)
         except CallClosedError:
             pass
 
@@ -446,13 +450,10 @@ async def main() -> None:
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
             try:
-                await handle_call(call)
+                async with managed_call(call):
+                    await handle_call(call)
             except Exception:
                 logger.exception("Call %s failed", call.id)
-                try:
-                    await call.close()
-                except Exception:
-                    pass
 
         await sm.run_forever()
 

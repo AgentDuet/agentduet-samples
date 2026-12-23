@@ -93,3 +93,8 @@ after-hours-voicemail/
 - [OpenClaw Slack](https://docs.openclaw.ai/channels/slack)
 - [OpenClaw message CLI](https://docs.openclaw.ai/cli/message)
 - [Use-case baseline (Slack webhook)](../../../use-cases/after-hours-voicemail)
+
+## Gemini Live runtime
+
+This example includes `gemini_runtime.py` in its own folder. Install the local
+`requirements.txt` and run `python main.py` from this folder.
