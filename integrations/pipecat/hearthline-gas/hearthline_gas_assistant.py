@@ -360,8 +360,8 @@ async def handle_call(call: Call) -> None:
             pass
         try:
             await finish_call(call)
-        except CallClosedError:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to close call %s during hang_up (%s)", call.id, type(exc).__name__)
         # close() may already have fired on_hangup; scheduling again is harmless.
         _schedule_pipeline_cancel()
 
@@ -423,8 +423,8 @@ async def handle_call(call: Call) -> None:
     finally:
         try:
             await finish_call(call)
-        except CallClosedError:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to close call %s during hang_up (%s)", call.id, type(exc).__name__)
 
 
 async def main() -> None:

@@ -386,33 +386,32 @@ async def handle_business_hours(call: Call) -> None:
 
 
 async def handle_after_hours(call: Call) -> None:
-    async with managed_call(call):
-        from_number = call.participant.value if call.participant else "unknown"
-        logger.info("After hours — OpenClaw voicemail for %s", from_number)
+    from_number = call.participant.value if call.participant else "unknown"
+    logger.info("After hours — OpenClaw voicemail for %s", from_number)
 
-        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-            raise SystemExit("Set GEMINI_API_KEY (or GOOGLE_API_KEY) for after-hours mode")
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        raise SystemExit("Set GEMINI_API_KEY (or GOOGLE_API_KEY) for after-hours mode")
 
-        config = types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE)
-                )
-            ),
-            system_instruction=SYSTEM_INSTRUCTION,
-            tools=[types.Tool(function_declarations=[LEAVE_TOOL, END_TOOL])],
-        )
-        async with connect_live(model=MODEL, config=config) as live:
-            answered = await call.answer()
-            if not answered:
-                logger.error(
-                    "answer failed: %s (%s)",
-                    answered.error_message,
-                    answered.error_code,
-                )
-                return
-            await VoicemailBridge(call, live, from_number).run()
+    config = types.LiveConnectConfig(
+        response_modalities=[types.Modality.AUDIO],
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE)
+            )
+        ),
+        system_instruction=SYSTEM_INSTRUCTION,
+        tools=[types.Tool(function_declarations=[LEAVE_TOOL, END_TOOL])],
+    )
+    async with connect_live(model=MODEL, config=config) as live:
+        answered = await call.answer()
+        if not answered:
+            logger.error(
+                "answer failed: %s (%s)",
+                answered.error_message,
+                answered.error_code,
+            )
+            return
+        await VoicemailBridge(call, live, from_number).run()
 
 
 async def handle_call(call: Call) -> None:
@@ -454,7 +453,8 @@ async def main() -> None:
             session = await sm.open_session(new_session_id(), noti.subscriber)
             call = await session.process_call(noti)
             try:
-                await handle_call(call)
+                async with managed_call(call):
+                    await handle_call(call)
             except Exception:
                 logger.exception("Call %s failed", call.id)
 
