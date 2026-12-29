@@ -205,33 +205,32 @@ class SupervisorHub:
         call_state = self._calls.get(call_id)
         if call_state is None:
             return None
-        cleaned = text.strip()
         pending = call_state._pending.get(speaker)
 
-        if cleaned:
+        if text and (pending is not None or text.strip()):
             if pending is None:
                 call_state._turn_seq += 1
                 pending = TranscriptEntry(
                     turn_id=f"{call_id}:{speaker}:{call_state._turn_seq}",
                     call_id=call_id,
                     speaker=speaker,
-                    text=cleaned,
+                    text=text,
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     final=False,
                 )
                 call_state._pending[speaker] = pending
             else:
-                # Gemini Live can emit text fragments or a growing prefix.
-                if cleaned.startswith(pending.text):
-                    pending.text = cleaned
+                # Gemini Live fragments carry their own word spacing; a growing
+                # prefix replaces the interim hypothesis for this turn.
+                if text.startswith(pending.text):
+                    pending.text = text
                 else:
-                    sep = "" if pending.text.endswith((" ", "\n")) or text.startswith((" ", ",", ".", "?", "!", "'")) else " "
-                    pending.text = f"{pending.text}{sep}{cleaned}".strip()
+                    pending.text += text
 
         if finished:
             return self.finalize_transcript(call_id, speaker)
 
-        if pending is not None and cleaned:
+        if pending is not None and text:
             self._broadcast({"type": "transcript", "entry": pending.to_dict()})
         return pending
 
@@ -242,6 +241,7 @@ class SupervisorHub:
         pending = call_state._pending.pop(speaker, None)
         if pending is None or not pending.text.strip():
             return None
+        pending.text = pending.text.strip()
         pending.final = True
         call_state.transcripts.append(pending)
         self._persist_transcript(pending)

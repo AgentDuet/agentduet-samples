@@ -142,6 +142,14 @@ class HubAndAudioTests(unittest.TestCase):
         hub.emit_transcript_fragment("correction", "caller", "I needed help", finished=True)
         self.assertEqual(hub.get_call("correction")["transcripts"][0]["text"], "I needed help")
 
+    def test_streamed_transcript_preserves_word_boundaries(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("spacing", caller=None, callee=None)
+        for fragment in ("Hel", "lo", " ", "world"):
+            hub.emit_transcript_fragment("spacing", "caller", fragment)
+        hub.finalize_transcript("spacing", "caller")
+        self.assertEqual(hub.get_call("spacing")["transcripts"][0]["text"], "Hello world")
+
     def test_mix_pcm_and_mask_phone(self):
         a = struct.pack("<2h", 20000, -25000)
         b = struct.pack("<2h", 20000, -25000)
@@ -248,7 +256,7 @@ class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
             caller_live = FakeLiveSession(
                 [
                     _transcription_msg("Hi I need", finished=False, model_pcm=b"\x99\x00" * 8),
-                    _transcription_msg("help with billing.", finished=True),
+                    _transcription_msg(" help with billing.", finished=True),
                 ],
                 on_done=mark_done,
             )
