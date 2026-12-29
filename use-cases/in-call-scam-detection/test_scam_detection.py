@@ -183,6 +183,17 @@ class AudioMixerTests(unittest.TestCase):
         self.assertEqual(buf.pop_mixed(8), chunk)
         self.assertFalse(buf.has_audio())
 
+    def test_delayed_track_does_not_replay_an_already_mixed_slot(self):
+        buf = DualTrackBuffer()
+        frame = struct.pack("<4h", 100, 200, 300, 400)
+        buf.push("caller", frame)
+        buf.push("callee", frame)
+        buf.pop_mixed(len(frame))
+        buf.push("caller", frame)
+        self.assertEqual(buf.pop_mixed(len(frame)), frame)
+        buf.push("callee", frame)
+        self.assertFalse(buf.has_audio())
+
     def test_mask_phone(self):
         self.assertEqual(mask_phone("+15551112222"), "***-2222")
         self.assertEqual(mask_phone("123"), "****")
@@ -190,6 +201,33 @@ class AudioMixerTests(unittest.TestCase):
 
 
 class ScamDetectionBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_frame_uses_its_actual_duration(self):
+        call = FakeCall()
+        bridge = GeminiScamDetectionBridge(call, FakeLiveSession([], call))
+
+        class PartialMixer:
+            def has_audio(self):
+                return True
+
+            def pop_mixed(self, _max_bytes):
+                return b"\x01\x00" * 240  # 10 ms
+
+        bridge._mixer = PartialMixer()
+        sleeps = []
+        original_sleep = asyncio.sleep
+
+        async def record_sleep(delay):
+            sleeps.append(delay)
+            await original_sleep(0)
+
+        async def send_once(**_kwargs):
+            bridge._terminated = True
+
+        bridge._live.send_realtime_input = send_once
+        with patch("main.asyncio.sleep", record_sleep):
+            await bridge._stream_mixed_audio()
+        self.assertLess(sleeps[1], 0.02)
+
     async def test_model_input_paces_backlog_without_drift(self):
         call = FakeCall()
         live = FakeLiveSession([], call)

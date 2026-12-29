@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import array
 import sys
+import time
 
 SAMPLE_RATE = 24000
 SAMPLE_WIDTH = 2  # signed 16-bit little-endian mono PCM
 FRAME_MS = 40
 FRAME_BYTES = (SAMPLE_RATE * FRAME_MS // 1000) * SAMPLE_WIDTH  # 1920 bytes
+JITTER_WINDOW_SECONDS = 0.2
 
 
 def mix_pcm_s16le(track_a: bytes, track_b: bytes) -> bytes:
@@ -57,11 +59,28 @@ class DualTrackBuffer:
         self._max_buffer_bytes = max_buffer_bytes
         self._caller = bytearray()
         self._callee = bytearray()
+        self._caller_late = self._callee_late = 0
+        self._caller_seen: float | None = None
+        self._callee_seen: float | None = None
 
     def push(self, track: str, chunk: bytes) -> None:
         """Append raw PCM bytes for 'caller' or 'callee', dropping oldest on overflow."""
         if not chunk:
             return
+        now = time.monotonic()
+        if track == "caller":
+            if self._caller_seen is None or now - self._caller_seen > JITTER_WINDOW_SECONDS:
+                self._caller_late = 0
+            skip = min(self._caller_late, len(chunk) - len(chunk) % SAMPLE_WIDTH)
+            self._caller_late -= skip
+            self._caller_seen = now
+        else:
+            if self._callee_seen is None or now - self._callee_seen > JITTER_WINDOW_SECONDS:
+                self._callee_late = 0
+            skip = min(self._callee_late, len(chunk) - len(chunk) % SAMPLE_WIDTH)
+            self._callee_late -= skip
+            self._callee_seen = now
+        chunk = chunk[skip:]
         buf = self._caller if track == "caller" else self._callee
         buf.extend(chunk)
         if len(buf) > self._max_buffer_bytes:
@@ -86,4 +105,12 @@ class DualTrackBuffer:
         chunk_b = bytes(self._callee[:take_b])
         del self._caller[:take_a]
         del self._callee[:take_b]
+        # An underrun has already occupied this time slot with silence. Drop
+        # recently delayed samples rather than replaying them in a later slot.
+        now = time.monotonic()
+        played = max(take_a, take_b)
+        if self._caller_seen is not None and now - self._caller_seen <= JITTER_WINDOW_SECONDS:
+            self._caller_late = min(self._max_buffer_bytes, self._caller_late + played - take_a)
+        if self._callee_seen is not None and now - self._callee_seen <= JITTER_WINDOW_SECONDS:
+            self._callee_late = min(self._max_buffer_bytes, self._callee_late + played - take_b)
         return mix_pcm_s16le(chunk_a, chunk_b)

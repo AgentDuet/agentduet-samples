@@ -49,7 +49,7 @@ from alert_store import (
     mask_phone,
     normalize_alert_args,
 )
-from audio_mixer import DualTrackBuffer, FRAME_BYTES, FRAME_MS, SAMPLE_RATE
+from audio_mixer import DualTrackBuffer, FRAME_BYTES, FRAME_MS, SAMPLE_RATE, SAMPLE_WIDTH
 from gemini_runtime import GeminiBridge, connect_live, managed_call
 
 HERE = Path(__file__).resolve().parent
@@ -231,6 +231,8 @@ class GeminiScamDetectionBridge(GeminiBridge):
     async def _stream_mixed_audio(self) -> None:
         try:
             loop = asyncio.get_running_loop()
+            # Give the two independently delivered tracks one frame to align.
+            await asyncio.sleep(self._frame_interval)
             next_frame_at = loop.time()
             while not self._terminated:
                 if self._mixer.has_audio():
@@ -242,7 +244,8 @@ class GeminiScamDetectionBridge(GeminiBridge):
                                 mime_type=f"audio/pcm;rate={SAMPLE_RATE}",
                             )
                         )
-                    next_frame_at = max(next_frame_at + self._frame_interval, loop.time())
+                    duration = len(mixed) / (SAMPLE_RATE * SAMPLE_WIDTH)
+                    next_frame_at = max(next_frame_at + duration, loop.time())
                     await asyncio.sleep(max(0, next_frame_at - loop.time()))
                 else:
                     next_frame_at = loop.time()
