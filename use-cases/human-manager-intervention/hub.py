@@ -509,7 +509,8 @@ class InterventionHub:
         except asyncio.CancelledError:
             raise
         finally:
-            self._mixer_tasks.pop(call_id, None)
+            if self._mixer_tasks.get(call_id) is asyncio.current_task():
+                self._mixer_tasks.pop(call_id, None)
 
     def _persist_transcript(self, entry: TranscriptEntry) -> None:
         if self._transcripts_dir is None:

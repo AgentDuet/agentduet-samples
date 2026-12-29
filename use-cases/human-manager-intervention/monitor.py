@@ -79,7 +79,9 @@ class IsolatedTrackTranscriber:
         """Read input_transcription only; Gemini never injects audio into the call."""
         try:
             while not self._terminated.is_set():
+                received_any = False
                 async for response in self._live.receive():
+                    received_any = True
                     if self._terminated.is_set():
                         break
                     sc = response.server_content
@@ -98,6 +100,8 @@ class IsolatedTrackTranscriber:
                             )
                     if getattr(sc, "turn_complete", False):
                         self._hub.finalize_transcript(self._call_id, self._speaker)
+                if not received_any and not self._terminated.is_set():
+                    raise RuntimeError("Gemini Live receive ended without a response")
         except genai_errors.APIError:
             if not self._terminated.is_set():
                 raise
