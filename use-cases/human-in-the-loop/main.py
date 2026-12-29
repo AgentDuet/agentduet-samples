@@ -234,7 +234,9 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
     async def _from_model(self) -> None:
         try:
             while not self._terminated:
+                received_any = False
                 async for response in self._live.receive():
+                    received_any = True
                     if self._terminated:
                         break
                     self._observe_response(response)
@@ -287,6 +289,8 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                     if sc.turn_complete and self._phase == HandoffPhase.WHISPER_BRIEFING:
                         await self._release_to_humans(drain=True)
                         return
+                if not received_any and not self._terminated:
+                    raise RuntimeError("Gemini Live receive ended without a response")
         except genai_errors.APIError:
             if not self._terminated:
                 raise

@@ -159,6 +159,19 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_live_stream_fails_without_spinning(self):
+        call = FakeCall()
+        live = FakeLiveSession([], call)
+
+        async def empty_receive():
+            if False:
+                yield None
+
+        live.receive = empty_receive
+        bridge = GeminiHumanInTheLoopBridge(call, live)
+        with self.assertRaisesRegex(RuntimeError, "receive ended"):
+            await asyncio.wait_for(bridge._from_model(), 1)
+
     async def test_failed_answer_disconnects_caller(self):
         call = FakeCall()
 
