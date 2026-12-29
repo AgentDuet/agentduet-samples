@@ -230,10 +230,10 @@ class GeminiScamDetectionBridge(GeminiBridge):
 
     async def _stream_mixed_audio(self) -> None:
         try:
+            loop = asyncio.get_running_loop()
+            next_frame_at = loop.time()
             while not self._terminated:
-                # Drain a burst before sleeping so scheduler overhead cannot
-                # accumulate one frame of latency on every iteration.
-                while self._mixer.has_audio():
+                if self._mixer.has_audio():
                     mixed = self._mixer.pop_mixed(FRAME_BYTES)
                     if mixed:
                         await self._live.send_realtime_input(
@@ -242,7 +242,11 @@ class GeminiScamDetectionBridge(GeminiBridge):
                                 mime_type=f"audio/pcm;rate={SAMPLE_RATE}",
                             )
                         )
-                await asyncio.sleep(self._frame_interval)
+                    next_frame_at = max(next_frame_at + self._frame_interval, loop.time())
+                    await asyncio.sleep(max(0, next_frame_at - loop.time()))
+                else:
+                    next_frame_at = loop.time()
+                    await asyncio.sleep(self._frame_interval)
         except ConnectionClosed:
             if not self._terminated:
                 raise

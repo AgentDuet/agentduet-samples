@@ -190,15 +190,27 @@ class AudioMixerTests(unittest.TestCase):
 
 
 class ScamDetectionBridgeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_model_input_drains_backlog_before_sleep(self):
+    async def test_model_input_paces_backlog_without_drift(self):
         call = FakeCall()
         live = FakeLiveSession([], call)
-        bridge = GeminiScamDetectionBridge(call, live, frame_interval_seconds=0.5)
+        bridge = GeminiScamDetectionBridge(call, live, frame_interval_seconds=0.04)
         bridge._mixer.push("caller", b"\x01\x00" * 2880)  # Three 40 ms frames
+        sent_at: list[float] = []
+        all_sent = asyncio.Event()
+        original_send = live.send_realtime_input
+
+        async def record_send(**kwargs):
+            sent_at.append(asyncio.get_running_loop().time())
+            await original_send(**kwargs)
+            if len(sent_at) == 3:
+                all_sent.set()
+
+        live.send_realtime_input = record_send
         task = asyncio.create_task(bridge._stream_mixed_audio())
         try:
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(all_sent.wait(), 1)
             self.assertEqual(len(live.realtime_inputs), 3)
+            self.assertGreaterEqual(min(b - a for a, b in zip(sent_at, sent_at[1:])), 0.03)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
