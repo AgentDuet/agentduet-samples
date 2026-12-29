@@ -173,7 +173,6 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         self._tool_task: asyncio.Task[None] | None = None
         self._tool_error: BaseException | None = None
         self.handed_off = False
-        self.gated_audio_chunks = 0
 
     @property
     def phase(self) -> HandoffPhase:
@@ -181,7 +180,6 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
 
     async def _send_audio(self, data: bytes) -> None:
         if self._phase not in {HandoffPhase.AI_ACTIVE, HandoffPhase.CONNECTING, HandoffPhase.WHISPER_BRIEFING}:
-            self.gated_audio_chunks += 1
             return
         await super()._send_audio(data)
 
@@ -278,7 +276,6 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                                     HandoffPhase.CONNECTING,
                                     HandoffPhase.WHISPER_BRIEFING,
                                 }:
-                                    self.gated_audio_chunks += 1
                                     continue
                                 try:
                                     await self._send_audio(part.inline_data.data)
@@ -310,7 +307,8 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         for fc in function_calls:
             args = dict(fc.args or {})
             if fc.name == "handoff_to_human":
-                result, release_immediately = await self._execute_handoff(args)
+                result, should_release = await self._execute_handoff(args)
+                release_immediately = release_immediately or should_release
             elif fc.name == "end_call":
                 should_end = True
                 result = {"ok": True}

@@ -86,17 +86,6 @@ async def managed_call(call: Any, *, disconnect: bool = False):
                 raise
 
 
-def outbound_status(code: str) -> str:
-    """Keep configuration/provider failures distinct from unanswered calls."""
-    return {
-        "CALL_UNANSWERED": "UNANSWERED",
-        "TIMEOUT": "UNANSWERED",
-        "CALL_BUSY": "BUSY",
-        "CALL_REJECTED": "REJECTED",
-        "CALLER_ID_NOT_ALLOWED": "REJECTED",
-    }.get(code, "FAILED")
-
-
 class GeminiBridge:
     """Supervise both audio directions and a nonblocking closing sequence."""
 

@@ -198,6 +198,18 @@ class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(second["ok"])
             self.assertEqual(call.commands.count("connect"), 1)
 
+    async def test_failed_whisper_releases_even_after_second_handoff_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            call = FakeCall(whisper_result=FakeCommandResult(False, error_code="WHISPER_FAILED"))
+            live = FakeLiveSession([], call)
+            bridge = GeminiHumanInTheLoopBridge(
+                call, live, store=HandoffStore(path=Path(tmp) / "handoffs.jsonl")
+            )
+            calls = [SimpleNamespace(id=str(i), name="handoff_to_human", args={}) for i in range(2)]
+            await bridge._handle_tool_calls(calls)
+            self.assertEqual(call.commands, ["connect", "whisper", "close"])
+            self.assertEqual(bridge.phase, HandoffPhase.RELEASED)
+
     def test_null_tool_arguments_use_fallbacks(self):
         normalized = normalize_handoff_args({"caller_name": None, "account_ref": None})
         self.assertEqual(normalized["caller_name"], "Caller")

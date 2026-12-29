@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from gemini_runtime import GeminiBridge, connect_live, finish_call, outbound_status
+from gemini_runtime import GeminiBridge, connect_live, finish_call
 
 
 class GeminiRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -39,11 +39,6 @@ class GeminiRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "offline stream failure"):
             await asyncio.wait_for(bridge._run_tasks(tasks), 1)
         self.assertTrue(all(task.done() for task in tasks))
-
-    def test_provider_failure_is_not_unanswered(self):
-        self.assertEqual(outbound_status("CALLER_ID_NOT_ALLOWED"), "REJECTED")
-        self.assertEqual(outbound_status("CALL_UNANSWERED"), "UNANSWERED")
-
 
 if __name__ == "__main__":
     unittest.main()
