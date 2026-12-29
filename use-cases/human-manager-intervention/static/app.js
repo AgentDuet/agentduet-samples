@@ -1,5 +1,8 @@
 (() => {
   const SAMPLE_RATE = 24000;
+  const tokenKey = "agentduet-manager-token";
+  let accessToken = sessionStorage.getItem(tokenKey) || window.prompt("Manager access token")?.trim() || "";
+  if (accessToken) sessionStorage.setItem(tokenKey, accessToken);
   const state = {
     calls: new Map(),
     selectedCallId: null,
@@ -82,7 +85,7 @@
       this.active = true;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const url = `${proto}//${window.location.host}/ws/audio/${encodeURIComponent(callId)}?track=${encodeURIComponent(track)}`;
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, [`manager-auth.${accessToken}`]);
       ws.binaryType = "arraybuffer";
       this.ws = ws;
       await new Promise((resolve, reject) => {
@@ -488,8 +491,12 @@
     }
   }
   function connectEvents() {
+    if (!accessToken) {
+      els.wsStatus.textContent = "Access token required; reload to enter it";
+      return;
+    }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/manager`);
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/manager`, [`manager-auth.${accessToken}`]);
     ws.onopen = () => {
       els.wsStatus.textContent = "Connected";
       els.wsStatus.className = "status-pill status-live";
@@ -501,7 +508,13 @@
         // Ignore malformed frames
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
+      if (event.code === 1008) {
+        sessionStorage.removeItem(tokenKey);
+        accessToken = "";
+        els.wsStatus.textContent = "Access denied; reload to enter the token";
+        return;
+      }
       els.wsStatus.textContent = "Reconnecting";
       els.wsStatus.className = "status-pill status-connecting";
       window.setTimeout(connectEvents, 1500);
@@ -519,7 +532,7 @@
         audioClient.stopMic();
         const resp = await fetch(`/api/calls/${encodeURIComponent(call.call_id)}/spy`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({ manager_name: "Manager" }),
         });
         if (!resp.ok) throw new Error("Could not return to silent spy mode.");
@@ -528,7 +541,7 @@
       } else {
         const resp = await fetch(`/api/calls/${encodeURIComponent(call.call_id)}/barge`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({ manager_name: "Manager" }),
         });
         if (!resp.ok) throw new Error("Could not join the live call in barge mode.");

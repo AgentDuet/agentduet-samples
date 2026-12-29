@@ -45,6 +45,9 @@ MANAGER_PORT = int(os.getenv("MANAGER_PORT", "8080"))
 
 
 def build_runtime_app(hub: InterventionHub | None = None):
+    access_token = os.getenv("MANAGER_ACCESS_TOKEN")
+    if not access_token:
+        raise RuntimeError("Set MANAGER_ACCESS_TOKEN for the manager dashboard")
     runtime_hub = hub or InterventionHub()
 
     @asynccontextmanager
@@ -98,7 +101,7 @@ def build_runtime_app(hub: InterventionHub | None = None):
                     task.cancel()
                 await asyncio.gather(runner, *call_tasks, return_exceptions=True)
 
-    return create_app(runtime_hub, lifespan=lifespan)
+    return create_app(runtime_hub, access_token=access_token, lifespan=lifespan)
 
 
 def main() -> None:

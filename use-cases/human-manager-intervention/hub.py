@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Protocol
 
 from agentduet import BufferFullError, CallClosedError
@@ -24,6 +25,7 @@ SAMPLE_RATE = 24000
 SAMPLE_WIDTH = 2
 MIX_FRAME_MS = 40
 MIX_FRAME_BYTES = (SAMPLE_RATE * MIX_FRAME_MS // 1000) * SAMPLE_WIDTH  # 1920 bytes
+JITTER_WINDOW_SECONDS = 0.2
 VALID_TRACKS = frozenset({"mix", "caller", "callee"})
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DEFAULT_INTERVENTIONS_PATH = DATA_DIR / "interventions.jsonl"
@@ -112,6 +114,10 @@ class ManagedCallState:
     transcripts: list[TranscriptEntry] = field(default_factory=list)
     _caller_buf: bytearray = field(default_factory=bytearray, repr=False)
     _callee_buf: bytearray = field(default_factory=bytearray, repr=False)
+    _caller_late: int = field(default=0, repr=False)
+    _callee_late: int = field(default=0, repr=False)
+    _caller_seen: float | None = field(default=None, repr=False)
+    _callee_seen: float | None = field(default=None, repr=False)
     _pending: dict[str, TranscriptEntry] = field(default_factory=dict, repr=False)
     _turn_seq: int = field(default=0, repr=False)
     _mode_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -405,6 +411,16 @@ class InterventionHub:
 
         if self._audio_subs.get((call_id, "mix")):
             buf = state._caller_buf if speaker == "caller" else state._callee_buf
+            now = time.monotonic()
+            seen_attr = "_caller_seen" if speaker == "caller" else "_callee_seen"
+            late_attr = "_caller_late" if speaker == "caller" else "_callee_late"
+            seen = getattr(state, seen_attr)
+            if seen is None or now - seen > JITTER_WINDOW_SECONDS:
+                setattr(state, late_attr, 0)
+            skip = min(getattr(state, late_attr), len(pcm) - len(pcm) % SAMPLE_WIDTH)
+            setattr(state, late_attr, getattr(state, late_attr) - skip)
+            setattr(state, seen_attr, now)
+            pcm = pcm[skip:]
             buf.extend(pcm)
             max_buf = SAMPLE_RATE * SAMPLE_WIDTH
             if len(buf) > max_buf:
@@ -489,6 +505,8 @@ class InterventionHub:
         if state is not None:
             state._caller_buf.clear()
             state._callee_buf.clear()
+            state._caller_late = state._callee_late = 0
+            state._caller_seen = state._callee_seen = None
 
     async def _mix_loop(self, call_id: str) -> None:
         interval = MIX_FRAME_MS / 1000.0
@@ -511,10 +529,18 @@ class InterventionHub:
                     del state._caller_buf[:take_a]
                     del state._callee_buf[:take_b]
                     mixed = mix_pcm_s16le(chunk_a, chunk_b)
+                    played = len(mixed)
+                    now = time.monotonic()
+                    if state._caller_seen is not None and now - state._caller_seen <= JITTER_WINDOW_SECONDS:
+                        state._caller_late = min(SAMPLE_RATE * SAMPLE_WIDTH, state._caller_late + played - take_a)
+                    if state._callee_seen is not None and now - state._callee_seen <= JITTER_WINDOW_SECONDS:
+                        state._callee_late = min(SAMPLE_RATE * SAMPLE_WIDTH, state._callee_late + played - take_b)
                     if mixed:
                         for q in list(subs):
                             _push_drop_oldest(q, mixed)
-                next_tick += interval
+                    next_tick = max(next_tick, loop.time()) + played / (SAMPLE_RATE * SAMPLE_WIDTH)
+                else:
+                    next_tick = loop.time() + interval
                 await asyncio.sleep(max(0, next_tick - loop.time()))
         except asyncio.CancelledError:
             raise

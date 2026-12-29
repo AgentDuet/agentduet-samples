@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -20,10 +21,28 @@ class ManagerActionRequest(BaseModel):
     manager_name: str = "Manager"
 
 
-def create_app(hub: InterventionHub, *, lifespan: Any = None) -> FastAPI:
+def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None) -> FastAPI:
     """Create the FastAPI app for live transcript monitoring and full-duplex manager barge-in."""
+    if len(access_token) < 32:
+        raise ValueError("MANAGER_ACCESS_TOKEN must be at least 32 characters")
     app = FastAPI(title="Human Manager Intervention", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.middleware("http")
+    async def protect_api(request: Request, call_next):
+        if request.url.path.startswith("/api/") and not hmac.compare_digest(
+            request.headers.get("authorization", ""), f"Bearer {access_token}"
+        ):
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    def allowed_ws(ws: WebSocket) -> bool:
+        origin = ws.headers.get("origin")
+        host = ws.headers.get("host")
+        if origin is not None and origin not in {f"http://{host}", f"https://{host}"}:
+            return False
+        offered = (value.strip() for value in ws.headers.get("sec-websocket-protocol", "").split(","))
+        return any(hmac.compare_digest(value, f"manager-auth.{access_token}") for value in offered)
 
     @app.get("/")
     async def index() -> FileResponse:
@@ -70,6 +89,9 @@ def create_app(hub: InterventionHub, *, lifespan: Any = None) -> FastAPI:
 
     @app.websocket("/ws/manager")
     async def manager_events(ws: WebSocket) -> None:
+        if not allowed_ws(ws):
+            await ws.close(code=1008, reason="Unauthorized")
+            return
         await ws.accept()
         queue = hub.subscribe_events()
         try:
@@ -113,6 +135,9 @@ def create_app(hub: InterventionHub, *, lifespan: Any = None) -> FastAPI:
         track: str = Query(default="mix"),
     ) -> None:
         """Full-duplex 24 kHz mono s16le PCM WebSocket (downlink call audio + uplink manager mic)."""
+        if not allowed_ws(ws):
+            await ws.close(code=1008, reason="Unauthorized")
+            return
         if track not in VALID_TRACKS:
             await ws.close(code=1008, reason="Invalid track")
             return

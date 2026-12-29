@@ -146,6 +146,35 @@ class EscalationAndAudioTests(unittest.TestCase):
 
 
 class ManagerInterventionFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mix_paces_bursts_and_discards_late_track(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=None, callee=None, controller=call)
+        queue = hub.subscribe_audio(call.id, track="mix")
+        burst = b"\x01\x00" * 3840  # 160 ms
+        hub.push_audio(call.id, "caller", burst)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), burst)
+        first_at = asyncio.get_running_loop().time()
+        hub.push_audio(call.id, "caller", burst)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), burst)
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - first_at, 0.12)
+        hub.end_call(call.id)
+
+    async def test_late_mix_audio_does_not_replay_prior_slot(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=None, callee=None, controller=call)
+        queue = hub.subscribe_audio(call.id)
+        frame = b"\x01\x00" * 960
+        hub.push_audio(call.id, "caller", frame)
+        hub.push_audio(call.id, "callee", frame)
+        await asyncio.wait_for(queue.get(), 1)
+        hub.push_audio(call.id, "caller", frame)
+        await asyncio.wait_for(queue.get(), 1)
+        hub.push_audio(call.id, "callee", frame)
+        self.assertEqual(hub._calls[call.id]._callee_buf, b"")
+        hub.end_call(call.id)
+
     async def test_hangup_during_barge_keeps_call_ended(self):
         hub = InterventionHub(interventions_path=None, transcripts_dir=None)
         call = FakeCall()
@@ -276,14 +305,25 @@ class ManagerFastAPITests(unittest.TestCase):
         call = FakeCall(call_id="mgr-ws-1")
         hub.start_call(call.id, caller=call.caller.value, callee=call.callee.value, controller=call)
 
-        app = create_app(hub)
+        token = "test-token-" * 4
+        app = create_app(hub, access_token=token)
         with TestClient(app) as client:
             self.assertEqual(client.get("/").status_code, 200)
             self.assertEqual(client.get("/static/styles.css").status_code, 200)
             self.assertEqual(client.get("/static/app.js").status_code, 200)
+            self.assertEqual(client.get("/api/calls").status_code, 401)
+            self.assertEqual(client.post("/api/calls/mgr-ws-1/barge").status_code, 401)
+            self.assertEqual(call.commands, [])
+            from starlette.websockets import WebSocketDisconnect
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/audio/mgr-ws-1?track=caller"):
+                    pass
+            with client.websocket_connect("/ws/manager", subprotocols=[f"manager-auth.{token}"]) as ws:
+                self.assertEqual(ws.receive_json()["type"], "snapshot")
+            auth = {"Authorization": f"Bearer {token}"}
 
             # Switch to barge via REST.
-            resp = client.post("/api/calls/mgr-ws-1/barge", json={"manager_name": "Alex"})
+            resp = client.post("/api/calls/mgr-ws-1/barge", json={"manager_name": "Alex"}, headers=auth)
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.json()["call"]["mode"], "barge")
             self.assertEqual(call.commands, ["barge"])
@@ -291,7 +331,7 @@ class ManagerFastAPITests(unittest.TestCase):
             # Full-duplex WebSocket: downlink call audio + uplink manager mic PCM -> call.send_audio.
             downlink_pcm = struct.pack("<4h", 10, 20, 30, 40)
             uplink_pcm = struct.pack("<4h", 1000, 2000, 3000, 4000)
-            with client.websocket_connect("/ws/audio/mgr-ws-1?track=caller") as ws:
+            with client.websocket_connect("/ws/audio/mgr-ws-1?track=caller", subprotocols=[f"manager-auth.{token}"]) as ws:
                 ws.send_bytes(uplink_pcm)
                 hub.push_audio("mgr-ws-1", "caller", downlink_pcm)
                 self.assertEqual(ws.receive_bytes(), downlink_pcm)
@@ -299,7 +339,7 @@ class ManagerFastAPITests(unittest.TestCase):
             self.assertEqual(call.sent_audio, [uplink_pcm])
 
             # Return to silent spy via REST.
-            resp2 = client.post("/api/calls/mgr-ws-1/spy", json={"manager_name": "Alex"})
+            resp2 = client.post("/api/calls/mgr-ws-1/spy", json={"manager_name": "Alex"}, headers=auth)
             self.assertEqual(resp2.status_code, 200)
             self.assertEqual(resp2.json()["call"]["mode"], "spy")
             self.assertEqual(call.commands, ["barge", "clear_buffer", "spy"])
