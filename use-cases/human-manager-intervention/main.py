@@ -100,6 +100,7 @@ def build_runtime_app(hub: InterventionHub | None = None):
                 for task in list(call_tasks):
                     task.cancel()
                 await asyncio.gather(runner, *call_tasks, return_exceptions=True)
+                await runtime_hub.flush_writes()
 
     return create_app(runtime_hub, access_token=access_token, lifespan=lifespan)
 

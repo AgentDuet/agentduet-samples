@@ -148,6 +148,17 @@ class EscalationAndAudioTests(unittest.TestCase):
 
 
 class ManagerInterventionFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_split_pcm_sample_keeps_mixer_aligned(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=None, callee=None, controller=call)
+        queue = hub.subscribe_audio(call.id)
+        hub.push_audio(call.id, "caller", b"\x34")
+        self.assertEqual(hub._calls[call.id]._caller_buf, b"")
+        hub.push_audio(call.id, "caller", b"\x12\x78\x56")
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), b"\x34\x12\x78\x56")
+        hub.end_call(call.id)
+
     async def test_call_closed_in_transcriber_stops_bridge_cleanly(self):
         class ClosedParty:
             async def audio_stream(self):

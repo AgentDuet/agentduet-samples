@@ -5,6 +5,7 @@ from __future__ import annotations
 import array
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
@@ -31,6 +32,12 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 DEFAULT_INTERVENTIONS_PATH = DATA_DIR / "interventions.jsonl"
 DEFAULT_TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _append_line(path: Path, line: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line)
 
 
 def mask_phone(value: str | None) -> str:
@@ -114,6 +121,8 @@ class ManagedCallState:
     transcripts: list[TranscriptEntry] = field(default_factory=list)
     _caller_buf: bytearray = field(default_factory=bytearray, repr=False)
     _callee_buf: bytearray = field(default_factory=bytearray, repr=False)
+    _caller_partial: bytes = field(default=b"", repr=False)
+    _callee_partial: bytes = field(default=b"", repr=False)
     _caller_late: int = field(default=0, repr=False)
     _callee_late: int = field(default=0, repr=False)
     _caller_seen: float | None = field(default=None, repr=False)
@@ -178,6 +187,7 @@ class InterventionHub:
         self._event_subs: set[asyncio.Queue[dict[str, Any]]] = set()
         self._audio_subs: dict[tuple[str, str], set[asyncio.Queue[bytes | None]]] = {}
         self._mixer_tasks: dict[str, asyncio.Task[None]] = {}
+        self._writer: ThreadPoolExecutor | None = None
         self.gated_outbound_chunks = 0
         self.injected_outbound_chunks = 0
 
@@ -267,6 +277,7 @@ class InterventionHub:
                 action="barge_started",
                 escalation_category=state.escalation.category if state.escalation else None,
             )
+            await self.flush_writes()
             self._broadcast({"type": "mode_changed", "call": state.summary()})
             logger.info("Manager %s joined call %s in BARGE mode (both parties hear manager)", clean_manager, call_id)
             return True, None
@@ -305,6 +316,7 @@ class InterventionHub:
                 action="barge_ended",
                 duration_seconds=elapsed,
             )
+            await self.flush_writes()
             self._broadcast({"type": "mode_changed", "call": state.summary()})
             logger.info("Manager %s left call %s; restored silent SPY mode", previous_manager, call_id)
             return True, None
@@ -406,6 +418,14 @@ class InterventionHub:
         if state is None or state.status != "live":
             return
 
+        partial_attr = "_caller_partial" if speaker == "caller" else "_callee_partial"
+        pcm = getattr(state, partial_attr) + pcm
+        aligned = len(pcm) - len(pcm) % SAMPLE_WIDTH
+        setattr(state, partial_attr, pcm[aligned:])
+        pcm = pcm[:aligned]
+        if not pcm:
+            return
+
         for q in list(self._audio_subs.get((call_id, speaker), ())):
             _push_drop_oldest(q, pcm)
 
@@ -417,7 +437,7 @@ class InterventionHub:
             seen = getattr(state, seen_attr)
             if seen is None or now - seen > JITTER_WINDOW_SECONDS:
                 setattr(state, late_attr, 0)
-            skip = min(getattr(state, late_attr), len(pcm) - len(pcm) % SAMPLE_WIDTH)
+            skip = min(getattr(state, late_attr), len(pcm))
             setattr(state, late_attr, getattr(state, late_attr) - skip)
             setattr(state, seen_attr, now)
             pcm = pcm[skip:]
@@ -553,9 +573,7 @@ class InterventionHub:
             return
         safe_id = _SAFE_ID_RE.sub("_", entry.call_id).strip("._") or "call"
         path = self._transcripts_dir / f"{safe_id}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry.to_dict(), ensure_ascii=False) + "\n")
+        self._queue_write(path, json.dumps(entry.to_dict(), ensure_ascii=False) + "\n")
 
     def _log_intervention(
         self,
@@ -580,9 +598,20 @@ class InterventionHub:
             "duration_seconds": duration_seconds,
             "escalation_category": escalation_category,
         }
-        self._interventions_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._interventions_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self._queue_write(self._interventions_path, json.dumps(record, ensure_ascii=False) + "\n")
+
+    def _queue_write(self, path: Path, line: str) -> None:
+        if self._writer is None:
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="manager-audit")
+        future = self._writer.submit(_append_line, path, line)
+        future.add_done_callback(
+            lambda done: logger.error("Audit write failed (%s)", type(done.exception()).__name__)
+            if done.exception() else None
+        )
+
+    async def flush_writes(self) -> None:
+        if self._writer is not None:
+            await asyncio.wrap_future(self._writer.submit(lambda: None))
 
     def _evict_old_calls(self) -> None:
         while len(self._calls) > self._max_calls:

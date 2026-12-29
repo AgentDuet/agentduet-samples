@@ -229,3 +229,4 @@ async def monitor_call(
                 await bridge.run()
         finally:
             hub.end_call(call.id)
+            await hub.flush_writes()
