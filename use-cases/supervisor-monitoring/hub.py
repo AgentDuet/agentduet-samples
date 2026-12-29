@@ -5,9 +5,11 @@ from __future__ import annotations
 import array
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import re
 import sys
@@ -20,6 +22,7 @@ MIX_FRAME_BYTES = (SAMPLE_RATE * MIX_FRAME_MS // 1000) * SAMPLE_WIDTH  # 1920 by
 VALID_TRACKS = frozenset({"mix", "caller", "callee"})
 DEFAULT_TRANSCRIPTS_DIR = Path(__file__).resolve().parent / "data" / "transcripts"
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+logger = logging.getLogger(__name__)
 
 
 def mask_phone(value: str | None) -> str:
@@ -146,6 +149,8 @@ class SupervisorHub:
         self._event_subs: set[asyncio.Queue[dict[str, Any]]] = set()
         self._audio_subs: dict[tuple[str, str], set[asyncio.Queue[bytes | None]]] = {}
         self._mixer_tasks: dict[str, asyncio.Task[None]] = {}
+        self._write_executor: ThreadPoolExecutor | None = None
+        self._pending_writes: set[asyncio.Future[None]] = set()
 
     def start_call(
         self,
@@ -360,9 +365,32 @@ class SupervisorHub:
             return
         safe_id = _SAFE_ID_RE.sub("_", entry.call_id).strip("._") or "call"
         path = self._transcripts_dir / f"{safe_id}.jsonl"
+        line = json.dumps(entry.to_dict(), ensure_ascii=False) + "\n"
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._append_transcript(path, line)
+            return
+        if self._write_executor is None:
+            self._write_executor = ThreadPoolExecutor(max_workers=1)
+        future = loop.run_in_executor(self._write_executor, self._append_transcript, path, line)
+        self._pending_writes.add(future)
+        future.add_done_callback(self._write_finished)
+
+    @staticmethod
+    def _append_transcript(path: Path, line: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry.to_dict(), ensure_ascii=False) + "\n")
+            handle.write(line)
+
+    def _write_finished(self, future: asyncio.Future[None]) -> None:
+        self._pending_writes.discard(future)
+        if not future.cancelled() and future.exception() is not None:
+            logger.error("Transcript persistence failed (%s)", type(future.exception()).__name__)
+
+    async def flush_transcripts(self) -> None:
+        if self._pending_writes:
+            await asyncio.gather(*self._pending_writes)
 
     def _evict_old_calls(self) -> None:
         while len(self._calls) > self._max_calls:

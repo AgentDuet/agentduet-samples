@@ -99,8 +99,10 @@
       this.onLevel(Math.min(1, rms * 3.5));
 
       const now = this.ctx.currentTime;
-      if (this.nextTime < now + 0.02 || this.nextTime > now + 0.45) {
+      if (this.nextTime < now + 0.02) {
         this.nextTime = now + 0.06;
+      } else if (this.nextTime > now + 0.45) {
+        return; // Already scheduled audio must finish before more chunks arrive.
       }
 
       const source = this.ctx.createBufferSource();

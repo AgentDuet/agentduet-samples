@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import json
 import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,6 +143,23 @@ class HubAndAudioTests(unittest.TestCase):
 
 
 class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transcript_write_runs_off_event_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = SupervisorHub(transcripts_dir=Path(tmp))
+            hub.start_call("threaded", caller=None, callee=None)
+            writer_threads = []
+            original_write = hub._append_transcript
+
+            def record_write(path, line):
+                writer_threads.append(threading.current_thread())
+                original_write(path, line)
+
+            with patch.object(hub, "_append_transcript", side_effect=record_write):
+                hub.emit_transcript_fragment("threaded", "caller", "Hello", finished=True)
+                await hub.flush_transcripts()
+            self.assertTrue(writer_threads)
+            self.assertIsNot(writer_threads[0], threading.current_thread())
+
     async def test_mix_drains_audio_burst_and_ended_listener_closes(self):
         hub = SupervisorHub(transcripts_dir=None)
         hub.push_audio("missing", "caller", b"\x01\x00")
