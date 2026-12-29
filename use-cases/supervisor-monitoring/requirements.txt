@@ -1,0 +1,6 @@
+agentduet==1.2.0b2
+google-genai>=1.57.0
+websockets>=13.0
+python-dotenv>=1.0.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
