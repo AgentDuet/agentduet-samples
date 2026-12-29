@@ -482,15 +482,18 @@ class InterventionHub:
 
     async def _mix_loop(self, call_id: str) -> None:
         interval = MIX_FRAME_MS / 1000.0
+        loop = asyncio.get_running_loop()
+        next_tick = loop.time()
         try:
             while True:
                 state = self._calls.get(call_id)
                 subs = self._audio_subs.get((call_id, "mix"))
                 if state is None or state.status != "live" or not subs:
                     break
-                take_a = min(len(state._caller_buf), MIX_FRAME_BYTES)
+                take = min(max(len(state._caller_buf), len(state._callee_buf)), MIX_FRAME_BYTES * 4)
+                take_a = min(len(state._caller_buf), take)
                 take_a -= take_a % SAMPLE_WIDTH
-                take_b = min(len(state._callee_buf), MIX_FRAME_BYTES)
+                take_b = min(len(state._callee_buf), take)
                 take_b -= take_b % SAMPLE_WIDTH
                 if take_a > 0 or take_b > 0:
                     chunk_a = bytes(state._caller_buf[:take_a])
@@ -501,7 +504,8 @@ class InterventionHub:
                     if mixed:
                         for q in list(subs):
                             _push_drop_oldest(q, mixed)
-                await asyncio.sleep(interval)
+                next_tick += interval
+                await asyncio.sleep(max(0, next_tick - loop.time()))
         except asyncio.CancelledError:
             raise
         finally:

@@ -146,6 +146,16 @@ class EscalationAndAudioTests(unittest.TestCase):
 
 
 class ManagerInterventionFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mix_drains_audio_burst(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=call.caller.value, callee=call.callee.value, controller=call)
+        queue = hub.subscribe_audio(call.id, track="mix")
+        burst = b"\x01\x00" * 2400  # 100 ms, larger than one mixer frame
+        hub.push_audio(call.id, "caller", burst)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), burst)
+        hub.end_call(call.id)
+
     async def test_barge_gate_and_spy_restore_with_audit_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             interventions_path = Path(tmp) / "interventions.jsonl"
