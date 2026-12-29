@@ -179,6 +179,8 @@ class GeminiScamDetectionBridge(GeminiBridge):
         self._mode_lock = asyncio.Lock()
         self._mixer = DualTrackBuffer()
         self._whisper_watchdog: asyncio.Task[None] | None = None
+        self._restore_task: asyncio.Task[None] | None = None
+        self._restoring_spy = False
         self.gated_audio_chunks = 0
         self.whispered_audio_chunks = 0
 
@@ -207,6 +209,9 @@ class GeminiScamDetectionBridge(GeminiBridge):
             await self._run_tasks(tasks)
         finally:
             self._cancel_watchdog()
+            if self._restore_task and not self._restore_task.done():
+                self._restore_task.cancel()
+                await asyncio.gather(self._restore_task, return_exceptions=True)
             self._mode = MonitorMode.SPY
 
     async def _read_track(self, party: CallParty | None, label: str) -> None:
@@ -226,7 +231,9 @@ class GeminiScamDetectionBridge(GeminiBridge):
     async def _stream_mixed_audio(self) -> None:
         try:
             while not self._terminated:
-                if self._mixer.has_audio():
+                # Drain a burst before sleeping so scheduler overhead cannot
+                # accumulate one frame of latency on every iteration.
+                while self._mixer.has_audio():
                     mixed = self._mixer.pop_mixed(FRAME_BYTES)
                     if mixed:
                         await self._live.send_realtime_input(
@@ -274,11 +281,11 @@ class GeminiScamDetectionBridge(GeminiBridge):
                                     return
 
                     if sc.interrupted and self._mode == MonitorMode.WHISPER:
-                        await self._return_to_spy(drain=False)
+                        self._schedule_return_to_spy(drain=False)
                         break
 
                     if sc.turn_complete and self._mode == MonitorMode.WHISPER:
-                        await self._return_to_spy(drain=True)
+                        self._schedule_return_to_spy(drain=True)
         except genai_errors.APIError:
             if not self._terminated:
                 raise
@@ -318,15 +325,18 @@ class GeminiScamDetectionBridge(GeminiBridge):
         )
 
         async with self._mode_lock:
-            allowed, reason = self._store.should_whisper(
-                risk_level=normalized["risk_level"],
-                scam_type=normalized["scam_type"],
-                confidence=normalized["confidence"],
-                now=now,
-            )
+            if self._restoring_spy:
+                allowed, reason = False, "restoring_spy"
+            else:
+                allowed, reason = self._store.should_whisper(
+                    risk_level=normalized["risk_level"],
+                    scam_type=normalized["scam_type"],
+                    confidence=normalized["confidence"],
+                    now=now,
+                )
 
             if not allowed:
-                record = self._store.record(
+                record = await asyncio.to_thread(self._store.record,
                     call_id=self._call.id,
                     caller=caller_val,
                     executive=exec_val,
@@ -359,7 +369,7 @@ class GeminiScamDetectionBridge(GeminiBridge):
                     self._call.id,
                     code,
                 )
-                self._store.record(
+                await asyncio.to_thread(self._store.record,
                     call_id=self._call.id,
                     caller=caller_val,
                     executive=exec_val,
@@ -377,7 +387,7 @@ class GeminiScamDetectionBridge(GeminiBridge):
 
             self._mode = MonitorMode.WHISPER
             self._store.mark_whisper_delivered(scam_type=normalized["scam_type"], now=now)
-            record = self._store.record(
+            record = await asyncio.to_thread(self._store.record,
                 call_id=self._call.id,
                 caller=caller_val,
                 executive=exec_val,
@@ -417,9 +427,23 @@ class GeminiScamDetectionBridge(GeminiBridge):
         self._whisper_watchdog = asyncio.create_task(_watchdog())
 
     def _cancel_watchdog(self) -> None:
-        if self._whisper_watchdog and not self._whisper_watchdog.done():
+        if (self._whisper_watchdog and not self._whisper_watchdog.done()
+                and self._whisper_watchdog is not asyncio.current_task()):
             self._whisper_watchdog.cancel()
         self._whisper_watchdog = None
+
+    def _schedule_return_to_spy(self, *, drain: bool) -> None:
+        if self._restore_task and not self._restore_task.done():
+            return
+        task = asyncio.create_task(self._return_to_spy(drain=drain))
+        self._restore_task = task
+
+        def report_failure(done: asyncio.Task[None]) -> None:
+            if not done.cancelled() and (error := done.exception()) is not None:
+                logger.error("Failed to restore silent mode for call %s: %s", self._call.id, error)
+                self._terminated = True
+
+        task.add_done_callback(report_failure)
 
     async def _wait_for_playback_drain(self) -> None:
         loop = asyncio.get_running_loop()
@@ -446,6 +470,8 @@ class GeminiScamDetectionBridge(GeminiBridge):
             self._cancel_watchdog()
             # Close the code-enforced audio gate immediately so no extra chunks leak.
             self._mode = MonitorMode.SPY
+            self._restoring_spy = True
+        try:
             if drain:
                 await self._wait_for_playback_drain()
             else:
@@ -458,19 +484,22 @@ class GeminiScamDetectionBridge(GeminiBridge):
 
             if self._terminated:
                 return
-            try:
-                spy_res = await self._call.spy()
-            except CallClosedError:
-                self._terminated = True
-                return
-            if not spy_res:
-                logger.warning(
-                    "Failed to restore spy mode for call %s (%s)",
-                    self._call.id,
-                    getattr(spy_res, "error_code", "UNKNOWN"),
-                )
-            else:
-                logger.info("Returned call %s to silent spy mode", self._call.id)
+            async with self._mode_lock:
+                try:
+                    spy_res = await self._call.spy()
+                except CallClosedError:
+                    self._terminated = True
+                    return
+                if not spy_res:
+                    logger.warning(
+                        "Failed to restore spy mode for call %s (%s)",
+                        self._call.id,
+                        getattr(spy_res, "error_code", "UNKNOWN"),
+                    )
+                else:
+                    logger.info("Returned call %s to silent spy mode", self._call.id)
+        finally:
+            self._restoring_spy = False
 
 
 def build_live_config() -> types.LiveConnectConfig:

@@ -139,12 +139,14 @@ class FakeLiveSession:
         self._call = call
         self.tool_responses: list[object] = []
         self.realtime_inputs: list[object] = []
+        self._tool_response_ready = asyncio.Event()
 
     async def send_realtime_input(self, **kwargs):
         self.realtime_inputs.append(kwargs)
 
     async def send_tool_response(self, *, function_responses):
         self.tool_responses.extend(function_responses)
+        self._tool_response_ready.set()
 
     async def receive(self):
         if not self._turns:
@@ -153,6 +155,15 @@ class FakeLiveSession:
         turn = self._turns.pop(0)
         for event in turn:
             yield event
+            if event.tool_call:
+                await self._tool_response_ready.wait()
+                self._tool_response_ready.clear()
+            await asyncio.sleep(0)
+        if "whisper" in self._call.commands and "spy" not in self._call.commands:
+            for _ in range(100):
+                if "spy" in self._call.commands:
+                    break
+                await asyncio.sleep(0.001)
         if not self._turns:
             await self._call.trigger_hangup()
 
@@ -179,6 +190,19 @@ class AudioMixerTests(unittest.TestCase):
 
 
 class ScamDetectionBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_model_input_drains_backlog_before_sleep(self):
+        call = FakeCall()
+        live = FakeLiveSession([], call)
+        bridge = GeminiScamDetectionBridge(call, live, frame_interval_seconds=0.5)
+        bridge._mixer.push("caller", b"\x01\x00" * 2880)  # Three 40 ms frames
+        task = asyncio.create_task(bridge._stream_mixed_audio())
+        try:
+            await asyncio.sleep(0.01)
+            self.assertEqual(len(live.realtime_inputs), 3)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def test_audio_gate_blocks_in_spy_whispers_on_tool_and_returns_to_spy(self):
         with tempfile.TemporaryDirectory() as tmp:
             alerts_path = Path(tmp) / "scam_alerts.jsonl"
