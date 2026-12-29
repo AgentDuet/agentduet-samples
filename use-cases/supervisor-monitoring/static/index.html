@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Supervisor Monitoring</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Call sessions">
+        <div class="sidebar-header">
+          <div class="brand">
+            <span class="brand-title">Supervisor</span>
+            <span id="ws-status" class="status-pill status-connecting">Connecting</span>
+          </div>
+          <p class="sidebar-subtitle">Silent dual-track monitoring</p>
+        </div>
+
+        <div class="sidebar-body">
+          <section class="sidebar-section">
+            <div class="section-label">
+              <span>Live calls</span>
+              <span id="live-count" class="count-mono">0</span>
+            </div>
+            <div id="live-call-list" class="call-list"></div>
+          </section>
+
+          <section class="sidebar-section">
+            <div class="section-label">
+              <span>Recent</span>
+              <span id="recent-count" class="count-mono">0</span>
+            </div>
+            <div id="recent-call-list" class="call-list"></div>
+          </section>
+        </div>
+      </aside>
+
+      <main class="main-surface">
+        <div id="empty-state" class="empty-stage">
+          <div class="empty-card">
+            <span class="kicker">Spy mode active</span>
+            <h1>Waiting for live calls</h1>
+            <p>
+              Incoming calls appear here automatically with isolated caller and
+              callee transcripts plus silent 24 kHz audio monitoring.
+            </p>
+          </div>
+        </div>
+
+        <div id="call-stage" class="stage hidden">
+          <header class="stage-header">
+            <div class="stage-title-group">
+              <div class="title-row">
+                <h1 id="call-title">Call</h1>
+                <span id="call-status-pill" class="status-pill status-live">Live · Spy</span>
+              </div>
+              <div class="call-meta">
+                <span id="call-id-label" class="mono-meta"></span>
+                <span class="meta-sep" aria-hidden="true">/</span>
+                <span id="call-timer" class="mono-meta">00:00</span>
+              </div>
+            </div>
+          </header>
+
+          <section class="audio-panel" aria-label="Silent audio monitoring">
+            <div class="audio-controls">
+              <button id="audio-toggle-btn" type="button" class="btn btn-dark">
+                Listen live
+              </button>
+
+              <div class="track-group" role="group" aria-label="Audio track">
+                <button type="button" class="chip active" data-track="mix">Both</button>
+                <button type="button" class="chip" data-track="caller">Caller</button>
+                <button type="button" class="chip" data-track="callee">Callee</button>
+              </div>
+            </div>
+
+            <div class="audio-telemetry">
+              <div class="level-track" aria-hidden="true">
+                <div id="audio-level-fill" class="level-fill"></div>
+              </div>
+              <span id="audio-state-label" class="mono-meta">24 kHz PCM · Muted</span>
+            </div>
+          </section>
+
+          <section class="transcript-toolbar" aria-label="Transcript controls">
+            <div class="filter-group" role="group" aria-label="Speaker filter">
+              <button type="button" class="chip active" data-speaker="all">All</button>
+              <button type="button" class="chip" data-speaker="caller">Caller</button>
+              <button type="button" class="chip" data-speaker="callee">Callee</button>
+            </div>
+
+            <input
+              id="transcript-search"
+              type="search"
+              class="search-pill"
+              placeholder="Search transcript"
+              aria-label="Search transcript"
+            />
+          </section>
+
+          <section class="transcript-panel" aria-label="Live transcript">
+            <div id="transcript-empty" class="transcript-empty">
+              Listening for speech on caller and callee tracks.
+            </div>
+            <div id="transcript-list" class="transcript-list" role="log" aria-live="polite"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
