@@ -27,11 +27,14 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
         raise ValueError("MANAGER_ACCESS_TOKEN must be at least 32 characters")
     app = FastAPI(title="Human Manager Intervention", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    bearer_token = f"Bearer {access_token}".encode("utf-8")
+    ws_protocol = f"manager-auth.{access_token}"
+    ws_protocol_bytes = ws_protocol.encode("utf-8")
 
     @app.middleware("http")
     async def protect_api(request: Request, call_next):
         if request.url.path.startswith("/api/") and not hmac.compare_digest(
-            request.headers.get("authorization", ""), f"Bearer {access_token}"
+            request.headers.get("authorization", "").encode("utf-8"), bearer_token
         ):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         return await call_next(request)
@@ -42,7 +45,7 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
         if origin is not None and origin not in {f"http://{host}", f"https://{host}"}:
             return False
         offered = (value.strip() for value in ws.headers.get("sec-websocket-protocol", "").split(","))
-        return any(hmac.compare_digest(value, f"manager-auth.{access_token}") for value in offered)
+        return any(hmac.compare_digest(value.encode("utf-8"), ws_protocol_bytes) for value in offered)
 
     @app.get("/")
     async def index() -> FileResponse:
@@ -92,7 +95,7 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
         if not allowed_ws(ws):
             await ws.close(code=1008, reason="Unauthorized")
             return
-        await ws.accept(subprotocol=f"manager-auth.{access_token}")
+        await ws.accept(subprotocol=ws_protocol)
         queue = hub.subscribe_events()
         try:
             await ws.send_json(hub.snapshot())
@@ -145,7 +148,7 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
             await ws.close(code=1008, reason="Unknown call")
             return
 
-        await ws.accept(subprotocol=f"manager-auth.{access_token}")
+        await ws.accept(subprotocol=ws_protocol)
         queue = hub.subscribe_audio(call_id, track=track)
         try:
             async def _downlink() -> None:

@@ -329,6 +329,7 @@ class ManagerFastAPITests(unittest.TestCase):
             self.assertEqual(client.get("/static/styles.css").status_code, 200)
             self.assertEqual(client.get("/static/app.js").status_code, 200)
             self.assertEqual(client.get("/api/calls").status_code, 401)
+            self.assertEqual(client.get("/api/calls", headers={b"authorization": b"B\xe9arer bad"}).status_code, 401)
             self.assertEqual(client.post("/api/calls/mgr-ws-1/barge").status_code, 401)
             self.assertEqual(call.commands, [])
             from starlette.websockets import WebSocketDisconnect
