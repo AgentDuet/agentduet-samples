@@ -236,6 +236,14 @@ class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FastAPIServerTests(unittest.TestCase):
+    def test_public_bind_is_rejected(self):
+        from server import require_local_host
+
+        require_local_host("127.0.0.1")
+        require_local_host("::1")
+        with self.assertRaises(ValueError):
+            require_local_host("0.0.0.0")
+
     def test_rest_and_websocket_endpoints(self):
         try:
             from fastapi.testclient import TestClient
@@ -284,6 +292,9 @@ class FastAPIServerTests(unittest.TestCase):
 
             hub.end_call("call-ws-1")
             from starlette.websockets import WebSocketDisconnect
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/supervisor", headers={"origin": "https://other.example"}):
+                    pass
             with self.assertRaises(WebSocketDisconnect):
                 with client.websocket_connect("/ws/audio/call-ws-1"):
                     pass

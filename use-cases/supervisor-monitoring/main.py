@@ -26,7 +26,7 @@ from agentduet import (
 
 from hub import SAMPLE_RATE, SupervisorHub
 from monitor import MODEL, monitor_call
-from server import create_app
+from server import create_app, require_local_host
 
 HERE = Path(__file__).resolve().parent
 load_dotenv(HERE / ".env")
@@ -101,6 +101,10 @@ def build_runtime_app(hub: SupervisorHub | None = None):
 
 
 def main() -> None:
+    try:
+        require_local_host(SUPERVISOR_HOST)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if not os.getenv("AGENTDUET_API_KEY") or not os.getenv("AGENTDUET_CONNECTOR_UUID"):
         raise SystemExit("Set AGENTDUET_API_KEY and AGENTDUET_CONNECTOR_UUID")
     if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):

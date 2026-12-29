@@ -34,6 +34,8 @@ python main.py
 
 Open `http://127.0.0.1:8080` in your browser, place a call to your connector number, and click **Listen live** to hear silent 24 kHz call audio alongside the live transcript.
 
+The dashboard contains private call transcripts and audio. It binds only to a loopback address; use an authenticated reverse proxy if you need remote access.
+
 ## Offline tests
 
 ```bash

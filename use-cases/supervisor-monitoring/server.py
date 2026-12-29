@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,22 @@ from fastapi.staticfiles import StaticFiles
 from hub import SupervisorHub, VALID_TRACKS
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def require_local_host(host: str) -> None:
+    """This unauthenticated example must only listen on a loopback interface."""
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host == "localhost"
+    if not local:
+        raise ValueError("Supervisor dashboard must bind to loopback; use an authenticated proxy for remote access")
+
+
+def _same_origin(ws: WebSocket) -> bool:
+    origin = ws.headers.get("origin")
+    scheme = "https" if ws.url.scheme == "wss" else "http"
+    return origin is None or origin == f"{scheme}://{ws.headers.get('host')}"
 
 
 def create_app(hub: SupervisorHub, *, lifespan: Any = None) -> FastAPI:
@@ -41,6 +58,9 @@ def create_app(hub: SupervisorHub, *, lifespan: Any = None) -> FastAPI:
 
     @app.websocket("/ws/supervisor")
     async def supervisor_events(ws: WebSocket) -> None:
+        if not _same_origin(ws):
+            await ws.close(code=1008, reason="Cross-origin access denied")
+            return
         await ws.accept()
         queue = hub.subscribe_events()
         try:
@@ -81,6 +101,9 @@ def create_app(hub: SupervisorHub, *, lifespan: Any = None) -> FastAPI:
         call_id: str,
         track: str = Query(default="mix"),
     ) -> None:
+        if not _same_origin(ws):
+            await ws.close(code=1008, reason="Cross-origin access denied")
+            return
         if track not in VALID_TRACKS:
             await ws.close(code=1008, reason="Invalid track")
             return
