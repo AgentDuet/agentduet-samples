@@ -241,7 +241,7 @@ class SupervisorHub:
         if not pcm or speaker not in {"caller", "callee"}:
             return
         call_state = self._calls.get(call_id)
-        if call_state is not None and call_state.status != "live":
+        if call_state is None or call_state.status != "live":
             return
 
         for q in list(self._audio_subs.get((call_id, speaker), ())):

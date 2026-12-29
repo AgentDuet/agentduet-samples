@@ -144,6 +144,7 @@ class HubAndAudioTests(unittest.TestCase):
 class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
     async def test_mix_drains_audio_burst_and_ended_listener_closes(self):
         hub = SupervisorHub(transcripts_dir=None)
+        hub.push_audio("missing", "caller", b"\x01\x00")
         hub.start_call("burst", caller=None, callee=None)
         queue = hub.subscribe_audio("burst", track="mix")
         burst = b"\x01\x00" * 2400
