@@ -25,6 +25,8 @@ RING_TIME_SECONDS = int(os.getenv("RING_TIME_SECONDS", "30"))
 
 def build_transcription_config(speaker: str) -> types.LiveConnectConfig:
     return types.LiveConnectConfig(
+        # Native-audio Live models reject TEXT here; input transcription is
+        # independent of the generated AUDIO response, which we discard.
         response_modalities=[types.Modality.AUDIO],
         input_audio_transcription=types.AudioTranscriptionConfig(),
         system_instruction=(
