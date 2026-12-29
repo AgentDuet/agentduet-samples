@@ -12,9 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from agentduet import CallClosedError
 from escalation import detect_escalation
+from gemini_runtime import GeminiBridge
 from hub import InterventionHub, mask_phone, mix_pcm_s16le
-from monitor import monitor_call
+from monitor import IsolatedTrackTranscriber, monitor_call
 
 
 class FakeCommandResult:
@@ -146,6 +148,21 @@ class EscalationAndAudioTests(unittest.TestCase):
 
 
 class ManagerInterventionFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_call_closed_in_transcriber_stops_bridge_cleanly(self):
+        class ClosedParty:
+            async def audio_stream(self):
+                raise CallClosedError("caller hung up")
+                yield b""
+
+        bridge = GeminiBridge()
+        transcriber = IsolatedTrackTranscriber(
+            call_id="closed", party=ClosedParty(), speaker="caller",
+            live=FakeLiveSession([]), hub=InterventionHub(interventions_path=None, transcripts_dir=None),
+            terminated=bridge._hangup,
+        )
+        await asyncio.wait_for(bridge._run_tasks([asyncio.create_task(transcriber.stream_to_model())]), 1)
+        self.assertTrue(bridge._hangup.is_set())
+
     async def test_mix_paces_bursts_and_discards_late_track(self):
         hub = InterventionHub(interventions_path=None, transcripts_dir=None)
         call = FakeCall()

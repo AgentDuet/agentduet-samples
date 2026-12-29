@@ -68,6 +68,7 @@ class IsolatedTrackTranscriber:
                 )
         except CallClosedError:
             self._terminated.set()
+            raise
         except ConnectionClosed:
             if not self._terminated.is_set():
                 raise
@@ -110,6 +111,7 @@ class IsolatedTrackTranscriber:
                 raise
         except CallClosedError:
             self._terminated.set()
+            raise
         except Exception:
             if not self._terminated.is_set():
                 raise
