@@ -282,7 +282,7 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                                 except BufferFullError:
                                     logger.warning("Audio buffer full; dropping chunk")
                                 except CallClosedError:
-                                    return
+                                    raise
 
                     if sc.turn_complete and self._phase == HandoffPhase.WHISPER_BRIEFING:
                         await self._release_to_humans(drain=True)

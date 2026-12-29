@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from agentduet import CallClosedError
 from gemini_runtime import GeminiBridge
 from handoff_store import HandoffStore, mask_phone, normalize_handoff_args
 from main import GeminiHumanInTheLoopBridge, HandoffPhase, handle_call
@@ -158,6 +159,15 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_audio_send_hangup_sets_termination_before_stream_ends(self):
+        call = FakeCall()
+        live = FakeLiveSession([[_audio_event(b"audio")]], call)
+        bridge = GeminiHumanInTheLoopBridge(call, live)
+        with patch.object(bridge, "_send_audio", side_effect=CallClosedError("caller hung up")):
+            await bridge._from_model()
+        self.assertTrue(bridge._terminated)
+        self.assertTrue(bridge._hangup.is_set())
+
     async def test_release_timeout_still_completes_teardown(self):
         call = FakeCall()
 
