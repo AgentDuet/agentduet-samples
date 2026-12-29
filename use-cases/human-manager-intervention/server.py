@@ -92,7 +92,7 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
         if not allowed_ws(ws):
             await ws.close(code=1008, reason="Unauthorized")
             return
-        await ws.accept()
+        await ws.accept(subprotocol=f"manager-auth.{access_token}")
         queue = hub.subscribe_events()
         try:
             await ws.send_json(hub.snapshot())
@@ -145,7 +145,7 @@ def create_app(hub: InterventionHub, *, access_token: str, lifespan: Any = None)
             await ws.close(code=1008, reason="Unknown call")
             return
 
-        await ws.accept()
+        await ws.accept(subprotocol=f"manager-auth.{access_token}")
         queue = hub.subscribe_audio(call_id, track=track)
         try:
             async def _downlink() -> None:

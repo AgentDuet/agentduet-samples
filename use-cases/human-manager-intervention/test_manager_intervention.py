@@ -319,6 +319,7 @@ class ManagerFastAPITests(unittest.TestCase):
                 with client.websocket_connect("/ws/audio/mgr-ws-1?track=caller"):
                     pass
             with client.websocket_connect("/ws/manager", subprotocols=[f"manager-auth.{token}"]) as ws:
+                self.assertEqual(ws.accepted_subprotocol, f"manager-auth.{token}")
                 self.assertEqual(ws.receive_json()["type"], "snapshot")
             auth = {"Authorization": f"Bearer {token}"}
 
