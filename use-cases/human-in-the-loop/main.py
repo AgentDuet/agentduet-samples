@@ -514,6 +514,9 @@ async def handle_call(call: Call, *, store: HandoffStore | None = None) -> None:
                     return
                 bridge = GeminiHumanInTheLoopBridge(call, live, store=store)
                 await bridge.run()
+        except CallClosedError:
+            # Telephony commands can fail this way when the caller hangs up.
+            pass
         except BaseException:
             if bridge is None or not bridge.handed_off:
                 try:

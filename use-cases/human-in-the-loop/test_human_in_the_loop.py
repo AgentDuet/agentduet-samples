@@ -159,6 +159,19 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_call_closed_during_handoff_exits_without_handler_error(self):
+        call = FakeCall()
+
+        @asynccontextmanager
+        async def live_session(**_kwargs):
+            yield FakeLiveSession([], call)
+
+        with patch("main.connect_live", live_session), patch.object(
+            GeminiHumanInTheLoopBridge, "run", side_effect=CallClosedError("caller hung up")
+        ):
+            await handle_call(call)
+        self.assertEqual(call.commands, ["answer", "close"])
+
     async def test_audio_send_hangup_sets_termination_before_stream_ends(self):
         call = FakeCall()
         live = FakeLiveSession([[_audio_event(b"audio")]], call)
