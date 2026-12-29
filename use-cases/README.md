@@ -18,6 +18,10 @@ and `.env.example`.
 | [`driver-payment-assistant`](./driver-payment-assistant) | VibeRider driver payment Q&A from a fixed policy file | **Gemini Live** |
 | [`after-hours-voicemail`](./after-hours-voicemail) | Northline after-hours message + Slack notify; business-hours pass-through | **Gemini Live** |
 | [`scam-prevention`](./scam-prevention) | SafeBank Guardian — silent call monitoring with private whisper fraud alerts | **Gemini Live / Whisper** |
+| [`in-call-scam-detection`](./in-call-scam-detection) | Silent dual-track monitoring with code-enforced spy audio gate and private executive whisper alerts | **Gemini Live S2S** |
+| [`supervisor-monitoring`](./supervisor-monitoring) | Silent isolated dual-track live transcription with FastAPI/WebSocket supervisor dashboard and 24 kHz PCM playback | **Gemini Live S2S** |
+| [`human-in-the-loop`](./human-in-the-loop) | Seamless AI-to-human warm handoff with private whispered context briefing and clean AI release | **Gemini Live S2S** |
+| [`human-manager-intervention`](./human-manager-intervention) | Live call oversight, escalation flagging, and full-duplex manager three-way `barge()` intervention | **Gemini Live S2S** |
 | [`outbound-feedback`](./outbound-feedback) | TransitExpress — automated post-trip passenger survey with complaint triage | **Gemini Live** |
 | [`document-collection`](./document-collection) | Omni Bank — outbound compliance document and purpose code collection | **Gemini Live** |
 | [`human-escalation`](./human-escalation) | Apex Solutions — warm-transfer to human specialists with context preservation | **Gemini Live** |
