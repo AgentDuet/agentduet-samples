@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from gemini_runtime import GeminiBridge
 from handoff_store import HandoffStore, mask_phone, normalize_handoff_args
-from main import GeminiHumanInTheLoopBridge, HandoffPhase
+from main import GeminiHumanInTheLoopBridge, HandoffPhase, handle_call
 
 
 class FakeCommandResult:
@@ -76,6 +78,10 @@ class FakeCall:
     async def connect(self, *, ring_time_seconds: int = 60):
         self.commands.append("connect")
         return self._connect_result
+
+    async def answer(self):
+        self.commands.append("answer")
+        return FakeCommandResult(True)
 
     async def whisper(self):
         self.commands.append("whisper")
@@ -152,6 +158,33 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ai_failure_disconnects_unhanded_caller(self):
+        call = FakeCall()
+
+        @asynccontextmanager
+        async def live_session(**_kwargs):
+            yield FakeLiveSession([], call)
+
+        with patch("main.connect_live", live_session), patch.object(
+            GeminiHumanInTheLoopBridge, "run", side_effect=RuntimeError("AI failed")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AI failed"):
+                await handle_call(call)
+        self.assertEqual(call.commands, ["answer", "disconnect", "close"])
+
+    async def test_second_handoff_does_not_reconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            call = FakeCall()
+            bridge = GeminiHumanInTheLoopBridge(
+                call, FakeLiveSession([], call),
+                store=HandoffStore(path=Path(tmp) / "handoffs.jsonl"), drain_timeout=0.01,
+            )
+            first, _ = await bridge._execute_handoff({})
+            second, _ = await bridge._execute_handoff({})
+            self.assertTrue(first["ok"])
+            self.assertFalse(second["ok"])
+            self.assertEqual(call.commands.count("connect"), 1)
+
     def test_null_tool_arguments_use_fallbacks(self):
         normalized = normalize_handoff_args({"caller_name": None, "account_ref": None})
         self.assertEqual(normalized["caller_name"], "Caller")

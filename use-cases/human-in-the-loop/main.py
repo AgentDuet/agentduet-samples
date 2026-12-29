@@ -44,7 +44,7 @@ from agentduet import (
     new_session_id,
 )
 
-from gemini_runtime import GeminiBridge, connect_live, managed_call
+from gemini_runtime import GeminiBridge, connect_live, finish_call, managed_call
 from handoff_store import (
     DEFAULT_HANDOFFS_PATH,
     HandoffStore,
@@ -342,6 +342,8 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         )
 
         async with self._phase_lock:
+            if self._phase != HandoffPhase.AI_ACTIVE:
+                return {"ok": False, "error": "Handoff already in progress or completed"}, False
             self._phase = HandoffPhase.CONNECTING
             await self._wait_for_playback_drain()
             logger.info(
@@ -496,20 +498,29 @@ def build_live_config(caller_phone: str) -> types.LiveConnectConfig:
 async def handle_call(call: Call, *, store: HandoffStore | None = None) -> None:
     """Answer with Gemini Live S2S and hand off smoothly to a live human agent when needed."""
     # disconnect=False ensures call.close() releases ONLY the AI after call.connect() succeeds.
+    bridge: GeminiHumanInTheLoopBridge | None = None
     async with managed_call(call, disconnect=False):
-        caller_phone = call.caller.value if call.caller else "unknown"
-        async with connect_live(model=MODEL, config=build_live_config(caller_phone)) as live:
-            answered = await call.answer()
-            if not answered:
-                logger.error(
-                    "Answer failed for call %s: %s (%s)",
-                    call.id,
-                    getattr(answered, "error_message", "UNKNOWN"),
-                    getattr(answered, "error_code", "UNKNOWN"),
-                )
-                return
-            bridge = GeminiHumanInTheLoopBridge(call, live, store=store)
-            await bridge.run()
+        try:
+            caller_phone = call.caller.value if call.caller else "unknown"
+            async with connect_live(model=MODEL, config=build_live_config(caller_phone)) as live:
+                answered = await call.answer()
+                if not answered:
+                    logger.error(
+                        "Answer failed for call %s: %s (%s)",
+                        call.id,
+                        getattr(answered, "error_message", "UNKNOWN"),
+                        getattr(answered, "error_code", "UNKNOWN"),
+                    )
+                    return
+                bridge = GeminiHumanInTheLoopBridge(call, live, store=store)
+                await bridge.run()
+        except BaseException:
+            if bridge is None or not bridge.handed_off:
+                try:
+                    await finish_call(call, disconnect=True)
+                except Exception as exc:
+                    logger.error("Failed to disconnect caller after AI error (%s)", type(exc).__name__)
+            raise
 
 
 async def main() -> None:
