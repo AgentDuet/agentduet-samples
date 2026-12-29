@@ -180,7 +180,7 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         return self._phase
 
     async def _send_audio(self, data: bytes) -> None:
-        if self._phase not in {HandoffPhase.AI_ACTIVE, HandoffPhase.WHISPER_BRIEFING}:
+        if self._phase not in {HandoffPhase.AI_ACTIVE, HandoffPhase.CONNECTING, HandoffPhase.WHISPER_BRIEFING}:
             self.gated_audio_chunks += 1
             return
         await super()._send_audio(data)
@@ -265,7 +265,7 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                     if sc.interrupted:
                         if self._phase == HandoffPhase.AI_ACTIVE:
                             await self._call.clear_send_audio_buffer()
-                            break
+                            continue
                         if self._phase == HandoffPhase.WHISPER_BRIEFING:
                             await self._release_to_humans(drain=False)
                             return
@@ -275,6 +275,7 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                             if part.inline_data and part.inline_data.data:
                                 if self._phase not in {
                                     HandoffPhase.AI_ACTIVE,
+                                    HandoffPhase.CONNECTING,
                                     HandoffPhase.WHISPER_BRIEFING,
                                 }:
                                     self.gated_audio_chunks += 1
@@ -503,8 +504,8 @@ async def handle_call(call: Call, *, store: HandoffStore | None = None) -> None:
                 logger.error(
                     "Answer failed for call %s: %s (%s)",
                     call.id,
-                    answered.error_message,
-                    answered.error_code,
+                    getattr(answered, "error_message", "UNKNOWN"),
+                    getattr(answered, "error_code", "UNKNOWN"),
                 )
                 return
             bridge = GeminiHumanInTheLoopBridge(call, live, store=store)
