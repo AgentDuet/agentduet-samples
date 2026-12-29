@@ -158,6 +158,19 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_release_timeout_still_completes_teardown(self):
+        call = FakeCall()
+
+        async def timeout_close():
+            raise asyncio.TimeoutError
+
+        call.close = timeout_close
+        bridge = GeminiHumanInTheLoopBridge(call, FakeLiveSession([], call))
+        with self.assertLogs("human_in_the_loop", level="ERROR"):
+            await bridge._release_to_humans(drain=False)
+        self.assertTrue(bridge._terminated)
+        self.assertEqual(bridge.phase, HandoffPhase.RELEASED)
+
     async def test_ai_failure_disconnects_unhanded_caller(self):
         call = FakeCall()
 

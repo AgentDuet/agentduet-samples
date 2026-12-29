@@ -54,6 +54,9 @@ async def finish_call(call: Any, *, disconnect: bool = False) -> None:
         result = await asyncio.wait_for(command(), timeout=15)
     except CallClosedError:
         return
+    except asyncio.TimeoutError:
+        logger.error("Call %s timed out during cleanup", "disconnect" if disconnect else "close")
+        return
     if result is not None and not result:
         code = getattr(result, "error_code", None) or "UNKNOWN"
         raise RuntimeError(f"Call {'disconnect' if disconnect else 'close'} failed ({code})")

@@ -474,6 +474,8 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                     )
             except CallClosedError:
                 pass
+            except asyncio.TimeoutError:
+                logger.error("AI release close() timed out for call %s", self._call.id)
             finally:
                 self._terminated = True
                 self._hangup.set()
