@@ -135,6 +135,13 @@ class FakeLiveSession:
 
 
 class HubAndAudioTests(unittest.TestCase):
+    def test_growing_transcript_prefix_replaces_interim_text(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("correction", caller=None, callee=None)
+        hub.emit_transcript_fragment("correction", "caller", "I need")
+        hub.emit_transcript_fragment("correction", "caller", "I needed help", finished=True)
+        self.assertEqual(hub.get_call("correction")["transcripts"][0]["text"], "I needed help")
+
     def test_mix_pcm_and_mask_phone(self):
         a = struct.pack("<2h", 20000, -25000)
         b = struct.pack("<2h", 20000, -25000)
@@ -143,6 +150,45 @@ class HubAndAudioTests(unittest.TestCase):
 
 
 class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mix_reconnect_discards_old_audio(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("reconnect", caller=None, callee=None)
+        old = hub.subscribe_audio("reconnect", track="mix")
+        hub.push_audio("reconnect", "caller", b"\x01\x00" * 960)
+        hub.unsubscribe_audio("reconnect", "mix", old)
+        self.assertEqual(hub._calls["reconnect"]._caller_buf, b"")
+        fresh = hub.subscribe_audio("reconnect", track="mix")
+        hub.push_audio("reconnect", "caller", b"\x02\x00" * 960)
+        self.assertEqual(await asyncio.wait_for(fresh.get(), 1), b"\x02\x00" * 960)
+        hub.end_call("reconnect")
+
+    async def test_mix_paces_large_chunks_by_audio_duration(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("pace", caller=None, callee=None)
+        queue = hub.subscribe_audio("pace", track="mix")
+        frame = b"\x01\x00" * 3840  # 160 ms
+        hub.push_audio("pace", "caller", frame)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), frame)
+        first_at = asyncio.get_running_loop().time()
+        hub.push_audio("pace", "caller", frame)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), frame)
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - first_at, 0.12)
+        hub.end_call("pace")
+
+    async def test_late_mix_track_does_not_replay_old_time_slot(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("jitter", caller=None, callee=None)
+        queue = hub.subscribe_audio("jitter", track="mix")
+        frame = b"\x01\x00" * 960
+        hub.push_audio("jitter", "caller", frame)
+        hub.push_audio("jitter", "callee", frame)
+        await asyncio.wait_for(queue.get(), 1)
+        hub.push_audio("jitter", "caller", frame)
+        await asyncio.wait_for(queue.get(), 1)
+        hub.push_audio("jitter", "callee", frame)
+        self.assertEqual(hub._calls["jitter"]._callee_buf, b"")
+        hub.end_call("jitter")
+
     async def test_transcript_write_runs_off_event_loop(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub = SupervisorHub(transcripts_dir=Path(tmp))
