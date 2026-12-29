@@ -282,7 +282,7 @@ class GeminiScamDetectionBridge(GeminiBridge):
 
                     if sc.interrupted and self._mode == MonitorMode.WHISPER:
                         self._schedule_return_to_spy(drain=False)
-                        break
+                        continue
 
                     if sc.turn_complete and self._mode == MonitorMode.WHISPER:
                         self._schedule_return_to_spy(drain=True)

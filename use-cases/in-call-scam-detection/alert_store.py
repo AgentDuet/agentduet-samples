@@ -51,7 +51,7 @@ def normalize_alert_args(args: dict[str, Any]) -> dict[str, Any]:
     raw_level = str(args.get("risk_level", "high")).strip().lower()
     risk_level = raw_level if raw_level in VALID_RISK_LEVELS else "high"
 
-    scam_type = str(args.get("scam_type", "other")).strip().lower() or "other"
+    scam_type = str(args.get("scam_type") or "other").strip().lower() or "other"
 
     try:
         confidence = float(args.get("confidence", 0.0))
