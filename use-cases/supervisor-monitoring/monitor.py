@@ -89,7 +89,9 @@ class IsolatedTrackTranscriber:
         """Read input_transcription only; never forward model audio to the call."""
         try:
             while not self._terminated.is_set():
+                saw_response = False
                 async for response in self._live.receive():
+                    saw_response = True
                     if self._terminated.is_set():
                         break
                     sc = response.server_content
@@ -108,6 +110,8 @@ class IsolatedTrackTranscriber:
                             )
                     if getattr(sc, "turn_complete", False):
                         self._hub.finalize_transcript(self._call_id, self._speaker)
+                if not saw_response and not self._terminated.is_set():
+                    raise RuntimeError("Gemini Live transcription stream ended without a response")
         except genai_errors.APIError:
             if not self._terminated.is_set():
                 raise

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from hub import SupervisorHub, mask_phone, mix_pcm_s16le
-from monitor import monitor_call
+from monitor import IsolatedTrackTranscriber, monitor_call
 
 
 class FakeCommandResult:
@@ -150,6 +150,19 @@ class HubAndAudioTests(unittest.TestCase):
 
 
 class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_receive_cycle_exits_instead_of_spinning(self):
+        class EmptyLive:
+            async def receive(self):
+                if False:
+                    yield None
+
+        transcriber = IsolatedTrackTranscriber(
+            call_id="empty", party=SimpleNamespace(), speaker="caller",
+            live=EmptyLive(), hub=SupervisorHub(transcripts_dir=None), terminated=asyncio.Event(),
+        )
+        with self.assertRaisesRegex(RuntimeError, "ended without a response"):
+            await asyncio.wait_for(transcriber.receive_transcripts(), 1)
+
     async def test_mix_reconnect_discards_old_audio(self):
         hub = SupervisorHub(transcripts_dir=None)
         hub.start_call("reconnect", caller=None, callee=None)
@@ -339,6 +352,9 @@ class FastAPIServerTests(unittest.TestCase):
                 self.assertEqual(evt["type"], "transcript")
                 self.assertEqual(evt["entry"]["speaker"], "callee")
                 self.assertEqual(evt["entry"]["text"], "Welcome")
+
+            with client.websocket_connect("/ws/supervisor", headers={"origin": "https://testserver"}) as ws:
+                self.assertEqual(ws.receive_json()["type"], "snapshot")
 
             pcm = struct.pack("<4h", 111, 222, 333, 444)
             with client.websocket_connect("/ws/audio/call-ws-1?track=caller") as audio_ws:

@@ -28,8 +28,10 @@ def require_local_host(host: str) -> None:
 
 def _same_origin(ws: WebSocket) -> bool:
     origin = ws.headers.get("origin")
-    scheme = "https" if ws.url.scheme == "wss" else "http"
-    return origin is None or origin == f"{scheme}://{ws.headers.get('host')}"
+    if origin is None:
+        return True
+    host = ws.headers.get("host")
+    return origin in {f"http://{host}", f"https://{host}"}
 
 
 def create_app(hub: SupervisorHub, *, lifespan: Any = None) -> FastAPI:
