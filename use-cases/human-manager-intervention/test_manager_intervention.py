@@ -146,6 +146,36 @@ class EscalationAndAudioTests(unittest.TestCase):
 
 
 class ManagerInterventionFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hangup_during_barge_keeps_call_ended(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=None, callee=None, controller=call)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_barge():
+            entered.set()
+            await release.wait()
+            return True
+
+        call.barge = slow_barge
+        task = asyncio.create_task(hub.start_barge(call.id))
+        await entered.wait()
+        hub.end_call(call.id)
+        release.set()
+        self.assertEqual(await task, (False, "CALL_CLOSED"))
+        self.assertEqual(hub.get_call(call.id)["mode"], "spy")
+
+    async def test_audio_subscription_after_end_closes_and_reconnect_discards_stale_mix(self):
+        hub = InterventionHub(interventions_path=None, transcripts_dir=None)
+        call = FakeCall()
+        hub.start_call(call.id, caller=None, callee=None, controller=call)
+        queue = hub.subscribe_audio(call.id)
+        hub.push_audio(call.id, "caller", b"\x01\x00" * 100)
+        hub.unsubscribe_audio(call.id, "mix", queue)
+        self.assertEqual(hub._calls[call.id]._caller_buf, b"")
+        hub.end_call(call.id)
+        self.assertIsNone(hub.subscribe_audio(call.id).get_nowait())
+
     async def test_mix_drains_audio_burst(self):
         hub = InterventionHub(interventions_path=None, transcripts_dir=None)
         call = FakeCall()

@@ -243,6 +243,8 @@ class InterventionHub:
                 res = await controller.barge()
             except CallClosedError:
                 return False, "CALL_CLOSED"
+            if state.status != "live":
+                return False, "CALL_CLOSED"
             if not res:
                 code = getattr(res, "error_code", None) or "BARGE_FAILED"
                 logger.error("call.barge() failed for %s (%s)", call_id, code)
@@ -423,9 +425,13 @@ class InterventionHub:
         if track not in VALID_TRACKS:
             raise ValueError(f"Unsupported track: {track}")
         q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=self._audio_queue_size)
+        state = self._calls.get(call_id)
+        if state is None or state.status != "live":
+            q.put_nowait(None)
+            return q
         key = (call_id, track)
         self._audio_subs.setdefault(key, set()).add(q)
-        if track == "mix" and call_id in self._calls and self._calls[call_id].status == "live":
+        if track == "mix":
             self._ensure_mixer(call_id)
         return q
 
@@ -479,6 +485,10 @@ class InterventionHub:
         task = self._mixer_tasks.pop(call_id, None)
         if task is not None and not task.done():
             task.cancel()
+        state = self._calls.get(call_id)
+        if state is not None:
+            state._caller_buf.clear()
+            state._callee_buf.clear()
 
     async def _mix_loop(self, call_id: str) -> None:
         interval = MIX_FRAME_MS / 1000.0
