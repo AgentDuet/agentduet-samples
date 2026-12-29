@@ -138,6 +138,8 @@ class GeminiBridge:
     def _request_end_call(self, *, disconnect: bool = False) -> None:
         if not self._closing.is_set():
             self._disconnect_on_end = disconnect
+            # The tool-call turn may already be complete; wait for the goodbye turn.
+            self._turn_finished.clear()
             self._closing.set()
 
     async def _close_when_requested(self) -> None:

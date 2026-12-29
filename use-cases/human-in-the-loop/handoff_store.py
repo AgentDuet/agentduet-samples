@@ -45,14 +45,14 @@ class HandoffRecord:
 
 def normalize_handoff_args(args: dict[str, Any]) -> dict[str, Any]:
     """Validate and normalize handoff tool arguments from Gemini Live."""
-    caller_name = str(args.get("caller_name", "")).strip() or "Caller"
-    account_ref = str(args.get("account_ref", "")).strip() or "unprovided"
-    reason = str(args.get("reason", "requires_human_expertise")).strip() or "requires_human_expertise"
+    caller_name = str(args.get("caller_name") or "").strip() or "Caller"
+    account_ref = str(args.get("account_ref") or "").strip() or "unprovided"
+    reason = str(args.get("reason") or "").strip() or "requires_human_expertise"
 
-    raw_urgency = str(args.get("urgency", "normal")).strip().lower()
+    raw_urgency = str(args.get("urgency") or "normal").strip().lower()
     urgency = raw_urgency if raw_urgency in VALID_URGENCIES else "normal"
 
-    issue_summary = str(args.get("issue_summary", "")).strip() or "Caller needs live human assistance."
+    issue_summary = str(args.get("issue_summary") or "").strip() or "Caller needs live human assistance."
 
     raw_steps = args.get("attempted_steps") or []
     if isinstance(raw_steps, str):
@@ -62,7 +62,7 @@ def normalize_handoff_args(args: dict[str, Any]) -> dict[str, Any]:
     else:
         attempted_steps = []
 
-    whisper_briefing = str(args.get("whisper_briefing", "")).strip()
+    whisper_briefing = str(args.get("whisper_briefing") or "").strip()
     if not whisper_briefing:
         whisper_briefing = (
             f"Warm handoff: {caller_name} (ref {account_ref}) needs help with {issue_summary}."

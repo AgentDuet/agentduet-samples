@@ -170,6 +170,8 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         self._drain_timeout = drain_timeout
         self._phase = HandoffPhase.AI_ACTIVE
         self._phase_lock = asyncio.Lock()
+        self._tool_task: asyncio.Task[None] | None = None
+        self._tool_error: BaseException | None = None
         self.handed_off = False
         self.gated_audio_chunks = 0
 
@@ -193,7 +195,20 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
         )
         to_model = asyncio.create_task(self._to_model())
         from_model = asyncio.create_task(self._from_model())
-        await self._run_tasks([to_model, from_model])
+        try:
+            await self._run_tasks([to_model, from_model])
+        finally:
+            if self._tool_task and not self._tool_task.done():
+                self._tool_task.cancel()
+                await asyncio.gather(self._tool_task, return_exceptions=True)
+        if self._tool_error is not None:
+            raise self._tool_error
+
+    def _tool_finished(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            self._tool_error = error
+            self._terminated = True
+            self._hangup.set()
 
     async def _to_model(self) -> None:
         try:
@@ -227,7 +242,21 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
                     self._observe_response(response)
 
                     if response.tool_call:
-                        await self._handle_tool_calls(response.tool_call.function_calls)
+                        # Connecting the human can take the full ring timeout. Keep
+                        # receiving Live messages while that telephony command runs.
+                        previous = self._tool_task
+                        function_calls = response.tool_call.function_calls
+
+                        async def handle_tools(
+                            previous: asyncio.Task[None] | None = previous,
+                            function_calls: list[Any] = function_calls,
+                        ) -> None:
+                            if previous is not None:
+                                await previous
+                            await self._handle_tool_calls(function_calls)
+
+                        self._tool_task = asyncio.create_task(handle_tools())
+                        self._tool_task.add_done_callback(self._tool_finished)
 
                     sc = response.server_content
                     if sc is None:

@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from handoff_store import HandoffStore, mask_phone
+from gemini_runtime import GeminiBridge
+from handoff_store import HandoffStore, mask_phone, normalize_handoff_args
 from main import GeminiHumanInTheLoopBridge, HandoffPhase
 
 
@@ -126,12 +127,14 @@ class FakeLiveSession:
         self._call = call
         self.tool_responses: list[object] = []
         self.inputs: list[object] = []
+        self._tool_response_ready = asyncio.Event()
 
     async def send_realtime_input(self, **kwargs):
         self.inputs.append(kwargs)
 
     async def send_tool_response(self, *, function_responses):
         self.tool_responses.extend(function_responses)
+        self._tool_response_ready.set()
 
     async def receive(self):
         if not self._turns:
@@ -140,12 +143,26 @@ class FakeLiveSession:
         turn = self._turns.pop(0)
         for event in turn:
             yield event
+            if event.tool_call:
+                await self._tool_response_ready.wait()
+                self._tool_response_ready.clear()
             await asyncio.sleep(0)
         if not self._turns:
             await self._call.trigger_hangup()
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    def test_null_tool_arguments_use_fallbacks(self):
+        normalized = normalize_handoff_args({"caller_name": None, "account_ref": None})
+        self.assertEqual(normalized["caller_name"], "Caller")
+        self.assertEqual(normalized["account_ref"], "unprovided")
+
+    def test_closing_waits_for_new_turn(self):
+        bridge = GeminiBridge()
+        bridge._turn_finished.set()
+        bridge._request_end_call(disconnect=True)
+        self.assertFalse(bridge._turn_finished.is_set())
+
     def test_mask_phone(self):
         self.assertEqual(mask_phone("+15552223333"), "***-3333")
         self.assertEqual(mask_phone(None), "unknown")
