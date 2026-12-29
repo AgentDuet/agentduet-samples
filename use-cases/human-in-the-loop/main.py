@@ -328,7 +328,7 @@ class GeminiHumanInTheLoopBridge(GeminiBridge):
 
         if release_immediately:
             await self._release_to_humans(drain=False)
-        elif should_end:
+        elif should_end and self._phase == HandoffPhase.AI_ACTIVE:
             # Resolved without human handoff: disconnect cleanly after goodbye.
             self._request_end_call(disconnect=True)
 
@@ -511,7 +511,7 @@ async def handle_call(call: Call, *, store: HandoffStore | None = None) -> None:
                         getattr(answered, "error_message", "UNKNOWN"),
                         getattr(answered, "error_code", "UNKNOWN"),
                     )
-                    return
+                    raise RuntimeError("Failed to answer incoming call")
                 bridge = GeminiHumanInTheLoopBridge(call, live, store=store)
                 await bridge.run()
         except CallClosedError:

@@ -159,6 +159,39 @@ class FakeLiveSession:
 
 
 class HumanInTheLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_answer_disconnects_caller(self):
+        call = FakeCall()
+
+        async def failed_answer():
+            call.commands.append("answer")
+            return FakeCommandResult(False, error_code="ANSWER_FAILED")
+
+        @asynccontextmanager
+        async def live_session(**_kwargs):
+            yield FakeLiveSession([], call)
+
+        call.answer = failed_answer
+        with patch("main.connect_live", live_session):
+            with self.assertRaisesRegex(RuntimeError, "Failed to answer"):
+                await handle_call(call)
+        self.assertEqual(call.commands, ["answer", "disconnect", "close"])
+
+    async def test_handoff_and_end_call_same_turn_keeps_human_connected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            call = FakeCall()
+            live = FakeLiveSession([], call)
+            bridge = GeminiHumanInTheLoopBridge(
+                call, live, store=HandoffStore(path=Path(tmp) / "handoffs.jsonl")
+            )
+            calls = [
+                SimpleNamespace(id="1", name="handoff_to_human", args={}),
+                SimpleNamespace(id="2", name="end_call", args={}),
+            ]
+            await bridge._handle_tool_calls(calls)
+            self.assertEqual(bridge.phase, HandoffPhase.WHISPER_BRIEFING)
+            self.assertFalse(bridge._closing.is_set())
+            self.assertEqual(call.commands, ["connect", "whisper"])
+
     async def test_call_closed_during_handoff_exits_without_handler_error(self):
         call = FakeCall()
 
