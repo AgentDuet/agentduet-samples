@@ -5,10 +5,24 @@ import os
 import unittest
 from unittest.mock import patch
 
+from agentduet import CallClosedError
 from gemini_runtime import GeminiBridge, connect_live, finish_call
 
 
 class GeminiRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_call_closed_stops_peer_without_error(self):
+        bridge = GeminiBridge()
+
+        async def peer():
+            await asyncio.Event().wait()
+
+        async def hangup():
+            raise CallClosedError("caller hung up")
+
+        tasks = [asyncio.create_task(peer()), asyncio.create_task(hangup())]
+        await asyncio.wait_for(bridge._run_tasks(tasks), 1)
+        self.assertTrue(all(task.done() for task in tasks))
+
     async def test_cleanup_timeout_is_logged_without_masking_call_result(self):
         class SlowCall:
             state = "LIVE"
