@@ -241,7 +241,7 @@ class SupervisorHub:
         if not pcm or speaker not in {"caller", "callee"}:
             return
         call_state = self._calls.get(call_id)
-        if call_state is None or call_state.status != "live":
+        if call_state is not None and call_state.status != "live":
             return
 
         for q in list(self._audio_subs.get((call_id, speaker), ())):
@@ -269,6 +269,10 @@ class SupervisorHub:
         if track not in VALID_TRACKS:
             raise ValueError(f"Unsupported track: {track}")
         q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=self._audio_queue_size)
+        call_state = self._calls.get(call_id)
+        if call_state is not None and call_state.status != "live":
+            q.put_nowait(None)
+            return q
         key = (call_id, track)
         self._audio_subs.setdefault(key, set()).add(q)
         if track == "mix" and call_id in self._calls and self._calls[call_id].status == "live":
@@ -322,15 +326,18 @@ class SupervisorHub:
 
     async def _mix_loop(self, call_id: str) -> None:
         interval = MIX_FRAME_MS / 1000.0
+        loop = asyncio.get_running_loop()
+        next_tick = loop.time()
         try:
             while True:
                 call_state = self._calls.get(call_id)
                 subs = self._audio_subs.get((call_id, "mix"))
                 if call_state is None or call_state.status != "live" or not subs:
                     break
-                take_a = min(len(call_state._caller_buf), MIX_FRAME_BYTES)
+                take = min(max(len(call_state._caller_buf), len(call_state._callee_buf)), MIX_FRAME_BYTES * 4)
+                take_a = min(len(call_state._caller_buf), take)
                 take_a -= take_a % SAMPLE_WIDTH
-                take_b = min(len(call_state._callee_buf), MIX_FRAME_BYTES)
+                take_b = min(len(call_state._callee_buf), take)
                 take_b -= take_b % SAMPLE_WIDTH
                 if take_a > 0 or take_b > 0:
                     chunk_a = bytes(call_state._caller_buf[:take_a])
@@ -341,7 +348,8 @@ class SupervisorHub:
                     if mixed:
                         for q in list(subs):
                             _push_drop_oldest(q, mixed)
-                await asyncio.sleep(interval)
+                next_tick += interval
+                await asyncio.sleep(max(0, next_tick - loop.time()))
         except asyncio.CancelledError:
             raise
         finally:

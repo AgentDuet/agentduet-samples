@@ -84,8 +84,12 @@ def create_app(hub: SupervisorHub, *, lifespan: Any = None) -> FastAPI:
         if track not in VALID_TRACKS:
             await ws.close(code=1008, reason="Invalid track")
             return
-        if hub.get_call(call_id) is None:
+        call = hub.get_call(call_id)
+        if call is None:
             await ws.close(code=1008, reason="Unknown call")
+            return
+        if call["status"] != "live":
+            await ws.close(code=1000, reason="Call already ended")
             return
 
         await ws.accept()

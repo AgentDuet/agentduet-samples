@@ -142,6 +142,16 @@ class HubAndAudioTests(unittest.TestCase):
 
 
 class SilentSupervisorMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mix_drains_audio_burst_and_ended_listener_closes(self):
+        hub = SupervisorHub(transcripts_dir=None)
+        hub.start_call("burst", caller=None, callee=None)
+        queue = hub.subscribe_audio("burst", track="mix")
+        burst = b"\x01\x00" * 2400
+        hub.push_audio("burst", "caller", burst)
+        self.assertEqual(await asyncio.wait_for(queue.get(), 1), burst)
+        hub.end_call("burst")
+        self.assertIsNone(hub.subscribe_audio("burst", track="caller").get_nowait())
+
     async def test_isolated_caller_callee_transcription_is_strictly_silent(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub = SupervisorHub(transcripts_dir=Path(tmp))
@@ -270,6 +280,12 @@ class FastAPIServerTests(unittest.TestCase):
                 hub.push_audio("call-ws-1", "callee", pcm_b)
                 mixed_bytes = mix_ws.receive_bytes()
                 self.assertEqual(struct.unpack("<2h", mixed_bytes), (1500, -1500))
+
+            hub.end_call("call-ws-1")
+            from starlette.websockets import WebSocketDisconnect
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/audio/call-ws-1"):
+                    pass
 
 
 if __name__ == "__main__":
